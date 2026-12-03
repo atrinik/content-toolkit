@@ -5,15 +5,19 @@ name: Dependabot crate version
 # requests always failed validation. This applies the mechanical bump to the
 # pull request branch; the result is still reviewed before merge.
 #
-# pull_request_target runs this base-branch definition. Pull request content is
-# only parsed as TOML by the base revision's crate_prepare.py; nothing from the
+# It runs on pull_request because GitHub blocks pull_request_target on public
+# repositories by default since 2026-12-03. Pull request content is only
+# parsed as TOML by the base revision's crate_prepare.py; nothing from the
 # pull request is executed. Dependabot-triggered runs only receive Dependabot
-# secrets, so CRATE_DEPENDENCY_UPDATE_APP_ID and
+# secrets (and a read-only GITHUB_TOKEN), so CRATE_DEPENDENCY_UPDATE_APP_ID and
 # CRATE_DEPENDENCY_UPDATE_APP_PRIVATE_KEY must be Dependabot secrets for a
-# GitHub App with contents write access to this repository. A push with that
-# App token re-runs validation; the default token's pushes would not.
+# GitHub App with contents write access to this repository; keep them out of
+# Actions secrets. This file runs from the pull request's merge ref, so a pull
+# request can change it, but a run not triggered by a Dependabot event never
+# receives those secrets. Review every edit under .github/workflows. A push
+# with the App token re-runs validation; the default token's pushes would not.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
     branches: [main]
 
@@ -28,6 +32,7 @@ jobs:
   bump:
     name: Bump crate version for Dependabot
     if: >-
+      github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       startsWith(github.event.pull_request.head.ref, 'dependabot/cargo/') &&
       github.event.pull_request.head.repo.full_name == github.repository
