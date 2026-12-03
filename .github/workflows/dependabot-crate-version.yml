@@ -13,7 +13,7 @@ name: Dependabot crate version
 # CRATE_DEPENDENCY_UPDATE_APP_PRIVATE_KEY must be Dependabot secrets for a
 # GitHub App with contents write access to this repository; keep them out of
 # Actions secrets. This file runs from the pull request's merge ref, so a pull
-# request can change it, but a run started by anyone but Dependabot never
+# request can change it, but a run not triggered by a Dependabot event never
 # receives those secrets. Review every edit under .github/workflows. A push
 # with the App token re-runs validation; the default token's pushes would not.
 on:
@@ -32,6 +32,7 @@ jobs:
   bump:
     name: Bump crate version for Dependabot
     if: >-
+      github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       startsWith(github.event.pull_request.head.ref, 'dependabot/cargo/') &&
       github.event.pull_request.head.repo.full_name == github.repository
