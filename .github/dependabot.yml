@@ -32,6 +32,11 @@ multi-ecosystem-groups:
       prefix: build(deps)
 
 updates:
+  # Lockfile-only Cargo updates need no crate version bump (CRATE_RELEASE.md).
+  # If a batch moves a root Cargo.toml requirement, check-version fails until
+  # `python3 tools/crate_prepare.py bump-version --base BASE_SHA` is run and
+  # committed on the branch: the Dependabot crate version workflow matches only
+  # dependabot/cargo/ branches, so it does not run on the monthly one.
   - package-ecosystem: cargo
     directory: /
     patterns: ["*"]

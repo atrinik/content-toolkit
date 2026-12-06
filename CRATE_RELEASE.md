@@ -33,9 +33,10 @@ exact, as may dependencies that only nonpublished crates use.
 `python3 tools/crate_prepare.py bump-version --base BASE_SHA` applies the patch
 bump that `check-version` requires, including the workspace `Cargo.lock`
 entries, and does nothing when no bump is needed; `check-version` prints this
-command when it fails. The `Dependabot crate version` workflow would run it on
-Dependabot cargo pull requests, but it skips with a warning until its GitHub App
-secrets are configured, so run the command yourself and commit the result.
+command when it fails. The `Dependabot crate version` workflow matches only
+`dependabot/cargo/` branches, so it does not run on the monthly Dependabot pull
+request (`dependabot/monthly-*`), and it skips with a warning until its GitHub
+App secrets are configured: run the command yourself and commit the result.
 A source-only documentation or CI release can retain the Cargo version if the
 packaged library contents are unchanged. Such releases omit already-owned public
 crate coordinates and their archives; CLI/application archives remain available.
