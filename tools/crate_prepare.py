@@ -77,18 +77,34 @@ def pending(config):
 
 
 def builds_binary(manifest, paths):
-    """Fail closed: a declared or Cargo-discoverable bin target counts."""
+    """Fail closed: a declared or Cargo-discoverable bin target counts.
+
+    The one rule for archives (release_content), source crates (check_version)
+    and extracted archives (tools/verify-packages.sh, via `builds-binary`).
+    """
     return 'bin' in manifest or any(path == 'src/main.rs' or path.startswith('src/bin/') for path in paths)
+
+
+def directory_builds_binary(directory):
+    """builds_binary for a crate directory: a source crate or an extracted archive."""
+    return builds_binary(tomllib.loads((directory / 'Cargo.toml').read_text()),
+                         (path.relative_to(directory).as_posix() for path in (directory / 'src').rglob('*')))
 
 
 def release_content(files):
     """Archive members that an already published version must keep identical.
 
-    The VCS revision always differs. Cargo embeds Cargo.lock in every package,
-    but builds that depend on a library resolve their own graph and never read
-    it, so a library's lockfile is not release content: a reused archive may
-    carry an older lockfile than the source tree. A crate with a bin target
-    keeps its lockfile as content, because `cargo install --locked` reads it.
+    The VCS revision always differs. Cargo embeds Cargo.lock in every package.
+    Builds that depend on a library resolve their own graph and never read it,
+    so a library's lockfile is not release content: a reused archive may carry
+    an older lockfile than the source tree. A crate with a bin target keeps it
+    as content, because `cargo install --locked` reads it.
+
+    This guard does not cover every reader of the embedded lockfile: `cargo
+    install --example NAME --locked` reads it too. Examples are an accepted
+    exception. Here they are corpus development tools, and because the family
+    shares one exact version, counting them would bring back a family-wide
+    bump for every lockfile change.
     """
     ignored = {'.cargo_vcs_info.json'}
     if not builds_binary(tomllib.loads(files['Cargo.toml'].decode()), files):
@@ -156,11 +172,9 @@ def check_version(config, base, enforce=True, root=ROOT):
             old_version = old_workspace['version']
         version = current_versions[row['name']]
         R.require(tuple(map(int, version.split('.'))) >= tuple(map(int, old_version.split('.'))), 'crate version moved backward')
-        source = root / row['path'] / 'src'
         package_changed = (row['path'] != prior['path'] or config['toolchain'] != previous['toolchain'] or shared
             or any(path.startswith((row['path'] + '/', prior['path'] + '/', '.cargo/')) for path in changed)
-            or ('Cargo.lock' in changed and builds_binary(manifests[row['name']],
-                (path.relative_to(source.parent).as_posix() for path in source.rglob('*')))))
+            or ('Cargo.lock' in changed and directory_builds_binary(root / row['path'])))
         if package_changed and version == old_version:
             unbumped.append(row['name'])
     R.require(not enforce or not unbumped, 'package content changed without reviewed version bump')
@@ -442,11 +456,12 @@ def prepare(config, tag, output, archives=None, dry_run=False, source_packages=(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['check-version', 'bump-version', 'prepare', 'pending'])
+    parser.add_argument('operation', choices=['check-version', 'bump-version', 'prepare', 'pending', 'builds-binary'])
     parser.add_argument('--base'); parser.add_argument('--source-tag')
     parser.add_argument('--output', type=Path); parser.add_argument('--archives', type=Path)
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--source-package', action='append', default=[])
+    parser.add_argument('--directory', type=Path)
     args = parser.parse_args()
     config = R.policy()
     if args.operation == 'check-version':
@@ -456,6 +471,9 @@ def main():
         print(json.dumps({'bumped': bumped is not None, 'from': bumped and bumped[0], 'to': bumped and bumped[1]}))
     elif args.operation == 'pending':
         print(json.dumps({'pending': pending(config)}))
+    elif args.operation == 'builds-binary':
+        R.require(args.directory is not None, 'directory required')
+        print(json.dumps(directory_builds_binary(args.directory)))
     else:
         R.require(args.output is not None, 'output required')
         prepare(config, args.source_tag, args.output, args.archives, args.dry_run, args.source_package)

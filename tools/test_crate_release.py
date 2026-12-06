@@ -10,6 +10,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import tarfile
 import tempfile
 import threading
@@ -804,14 +806,16 @@ class VersionGateTests(unittest.TestCase):
     CRATE_MANIFEST = ('[package]\nname = "example"\nversion.workspace = true\npublish = ["crates-io"]\n\n'
                       '[dependencies]\nserde.workspace = true\n')
 
-    def unbumped(self, changed, root_manifest=None, crate_manifest=None, crate_files=(), version='0.1.0'):
+    def unbumped(self, changed, root_manifest=None, crate_manifest=None, crate_files=(), version='0.1.0',
+                 base_crate_manifest=None):
         crate_manifest = crate_manifest or self.CRATE_MANIFEST
+        base_crate_manifest = base_crate_manifest or crate_manifest
         def git(*args):
             if args[0] == 'diff': return '\n'.join(changed)
             if args[0] == 'cat-file': return ''
             if args[1] == REVISION + ':policy/crate-release.json': return json.dumps(CONFIG)
             if args[1] == REVISION + ':Cargo.toml': return self.ROOT_MANIFEST
-            if args[1] == REVISION + ':crates/example/Cargo.toml': return crate_manifest
+            if args[1] == REVISION + ':crates/example/Cargo.toml': return base_crate_manifest
             self.fail('unexpected git query: ' + repr(args))
         with tempfile.TemporaryDirectory() as temporary, patch.object(P, 'git', side_effect=git), \
              patch.object(P.subprocess, 'run') as command, \
@@ -869,9 +873,67 @@ class VersionGateTests(unittest.TestCase):
                 ('profile', ['Cargo.toml'], self.ROOT_MANIFEST + '\n[profile.release]\nlto = true\n'),
                 ('patch', ['Cargo.toml'], self.ROOT_MANIFEST + '\n[patch.crates-io]\nserde = { path = "serde" }\n'),
                 ('members', ['Cargo.toml'], self.ROOT_MANIFEST.replace(', "crates/private"', '')),
+                ('lints', ['Cargo.toml'], self.ROOT_MANIFEST + '\n[workspace.lints.rust]\nunsafe_code = "forbid"\n'),
                 ('toolchain', ['rust-toolchain.toml', 'Cargo.lock'], None)):
             with self.subTest(label=label):
                 self.assertEqual(self.unbumped(changed, root_manifest=manifest), ['example'])
+
+
+    def test_dependency_inherited_only_at_the_base_revision_needs_bump(self):
+        # Only the root manifest is reported as changed, so nothing but the
+        # base revision's reference can make this count.
+        base = self.CRATE_MANIFEST + 'private-only.workspace = true\n'
+        manifest = self.ROOT_MANIFEST.replace('private-only = "=0.2.0"', 'private-only = "=0.3.0"')
+        self.assertEqual(self.unbumped(['Cargo.toml'], root_manifest=manifest, base_crate_manifest=base), ['example'])
+        self.assertEqual(self.unbumped(['Cargo.toml'], root_manifest=manifest), [])
+
+
+class VerifierLockTests(unittest.TestCase):
+    def test_libraries_build_against_the_workspace_lock_and_bins_keep_their_own(self):
+        """tools/verify-packages.sh with a fake cargo that records the lockfile of each build."""
+        script = P.ROOT / 'tools/verify-packages.sh'
+        crates = re.search(r'\ncrates=\(\n(.*?)\n\)\n', script.read_text(), re.S)[1].split()
+        version = '0.0.1'
+        # One bin target declared in the manifest, one discovered from src/main.rs.
+        bins = {'atrinik-content': ('[[bin]]\nname = "tool"\npath = "src/tool.rs"\n', 'src/tool.rs'),
+                'atrinik-content-mcp': ('', 'src/main.rs')}
+        self.assertTrue(set(bins) < set(crates))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            packages, seen, fake = root / 'packages', root / 'seen', root / 'fake'
+            for directory in (packages, seen, fake):
+                directory.mkdir()
+            for name in crates:
+                section, program = bins.get(name, ('', 'src/lib.rs'))
+                members = {'Cargo.toml': f'[package]\nname = "{name}"\n{section}', program: '',
+                           'Cargo.lock': f'# embedded lockfile of {name}\n',
+                           'fixtures/minimal.arc': 'fixture', 'schemas/foundation-artifact.schema.json': '{}'}
+                with tarfile.open(packages / f'{name}-{version}.crate', 'w:gz') as stream:
+                    for path, text in members.items():
+                        member = tarfile.TarInfo(f'{name}-{version}/{path}')
+                        member.size = len(text.encode())
+                        stream.addfile(member, io.BytesIO(text.encode()))
+            archives = {path.name: path.read_bytes() for path in packages.iterdir()}
+            (fake / 'cargo').write_text(f'''#!/usr/bin/env bash
+set -euo pipefail
+case $1 in
+  metadata) echo '{{"packages":[{{"version":"{version}"}}]}}' ;;
+  test)
+    while [[ $1 != --manifest-path ]]; do shift; done
+    directory=$(dirname "$2")
+    cp "${{directory}}/Cargo.lock" "{seen}/$(basename "${{directory}}").lock" ;;
+  *) exit 2 ;;
+esac
+''')
+            (fake / 'cargo').chmod(0o755)
+            subprocess.run(['bash', str(script), str(packages)], cwd=P.ROOT, check=True, capture_output=True,
+                           timeout=300, env=dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}"))
+            workspace = (P.ROOT / 'Cargo.lock').read_text()
+            for name in crates:
+                with self.subTest(name=name):
+                    self.assertEqual((seen / f'{name}-{version}.lock').read_text(),
+                                     f'# embedded lockfile of {name}\n' if name in bins else workspace)
+            self.assertEqual({path.name: path.read_bytes() for path in packages.iterdir()}, archives)
 
 
 class StablePackageTests(unittest.TestCase):

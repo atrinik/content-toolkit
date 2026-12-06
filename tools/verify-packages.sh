@@ -32,10 +32,12 @@ done
 # A library's embedded Cargo.lock is not release content, so a reused published
 # archive may lock versions that this offline cache no longer holds. Build each
 # library against the workspace lock; a crate with a bin target keeps its own.
+# crate_prepare.py's builds_binary is the one bin-target rule (also used by
+# release_content and check-version).
 for crate in "${crates[@]}"; do
   extracted="${verification}/${crate}-${version}"
-  if ! grep -q '^\[\[bin\]\]' "${extracted}/Cargo.toml" \
-    && [[ ! -e ${extracted}/src/main.rs && ! -e ${extracted}/src/bin ]]; then
+  builds_binary=$(python3 tools/crate_prepare.py builds-binary --directory "${extracted}")
+  if [[ ${builds_binary} == false ]]; then
     cp Cargo.lock "${extracted}/Cargo.lock"
   fi
 done

@@ -18,12 +18,18 @@ on a library resolve their own graph and never read it. A `Cargo.lock`-only chan
 therefore needs no bump, and an already published archive keeps its original,
 possibly older, lockfile. The dependency license/source check and Trivy still
 check the workspace lockfile. A crate with a bin target keeps its lockfile as
-content. A root `Cargo.toml` change needs a bump unless it only changes
+content, because `cargo install --locked` reads it. That guard does not cover
+every reader of the embedded lockfile: `cargo install --example NAME --locked`
+reads it too. The corpus examples in `atrinik-source` and `atrinik-catalog` are
+an accepted exception. They are development tools, and counting them would
+bring back a family-wide bump for every lockfile change.
+A root `Cargo.toml` change needs a bump unless it only changes
 `[workspace.dependencies]` entries that no published crate inherits through
 `workspace = true` in a normal, dev, build or target-specific dependency table.
 Any other root-manifest or toolchain change still counts. Third-party workspace
-dependencies use caret requirements, so their semver-compatible updates are
-lockfile-only; internal family dependencies stay exact.
+dependencies that published crates inherit use caret requirements, so their
+semver-compatible updates are lockfile-only. Internal family dependencies stay
+exact, as may dependencies that only nonpublished crates use.
 `python3 tools/crate_prepare.py bump-version --base BASE_SHA` applies the patch
 bump that `check-version` requires, including the workspace `Cargo.lock`
 entries, and does nothing when no bump is needed. The `Dependabot crate version`
