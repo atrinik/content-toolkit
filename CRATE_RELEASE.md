@@ -13,6 +13,17 @@ Cargo versions are a separate contract from the semantic-release source version.
 The workspace starts at Cargo version `0.1.0`, and its public crates and internal
 exact-version dependencies advance together. Change `[workspace.package].version`
 and each internal `=VERSION` constraint together when a package's contents change.
+A library's embedded `Cargo.lock` is not part of its contents: builds that depend
+on a library resolve their own graph and never read it. A `Cargo.lock`-only change
+therefore needs no bump, and an already published archive keeps its original,
+possibly older, lockfile. The dependency license/source check and Trivy still
+check the workspace lockfile. A crate with a bin target keeps its lockfile as
+content. A root `Cargo.toml` change needs a bump unless it only changes
+`[workspace.dependencies]` entries that no published crate inherits through
+`workspace = true` in a normal, dev, build or target-specific dependency table.
+Any other root-manifest or toolchain change still counts. Third-party workspace
+dependencies use caret requirements, so their semver-compatible updates are
+lockfile-only; internal family dependencies stay exact.
 `python3 tools/crate_prepare.py bump-version --base BASE_SHA` applies the patch
 bump that `check-version` requires, including the workspace `Cargo.lock`
 entries, and does nothing when no bump is needed. The `Dependabot crate version`
@@ -24,7 +35,7 @@ Supported maintenance source releases still verify the complete package graph,
 but omit public registry coordinates and their archives. Only the main source
 branch may reserve crate versions for the publisher. In Actions, the actual
 GitHub branch ref controls this choice and any conflicting branch selector
-fails closed. PR validation compares crate inputs to the base revision. Release preparation compares exact packaged contents to the
+fails closed. PR validation compares crate inputs to the base revision. Release preparation compares packaged contents to the
 latest release that owns each crate version; an unchanged version with changed
 contents fails before semantic-release creates or publishes a GitHub release.
 
@@ -58,8 +69,9 @@ Previously owned library coordinates must already be available through the
 production registry API, sparse index and exact archive bytes. Preparation
 packages each such coordinate twice on its own, preserving production dependency
 checksums in the full canonical `Cargo.lock`, compares every member except its
-own VCS revision to the original, and verifies the original published bytes in
-the compatibility graph. Only new coordinates and the explicitly nonpublishable
+own VCS revision (and, for a crate without a bin target, its `Cargo.lock`) to the
+original, and verifies the original published bytes, never a rebuild, in the
+compatibility graph. Only new coordinates and the explicitly nonpublishable
 New public candidates share Cargo's new-package registry overlay. The
 nonpublished `atrinik-content`, `atrinik-content-mcp` and
 `atrinik-classic-adapter` source assets are packaged separately with explicit
@@ -68,6 +80,9 @@ Already published libraries are never overridden. This supports a source-only
 application depending on a nonpublished adapter without inserting unused
 patches into public archive lockfiles. The complete extracted archive graph
 is still independently built and verified before any source assets are retained.
+That offline build uses the workspace `Cargo.lock` for each extracted library,
+because a reused archive's embedded lockfile can name versions that are no longer
+locked or cached; crates with a bin target build with their own lockfile.
 Both applications remain source assets and never become registry manifest rows.
 Maintenance releases verify their current public-library and nonpublished source-package graph without consulting
 main registry ownership, then retain only the application archives.
