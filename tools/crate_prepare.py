@@ -21,6 +21,8 @@ else:
     import crate_release as R
 
 ROOT = R.ROOT
+TOOLCHAIN_FILES = {'rust-toolchain', 'rust-toolchain.toml'}
+DEPENDENCY_TABLES = ('dependencies', 'dev-dependencies', 'build-dependencies')
 
 
 def git(*args):
@@ -74,8 +76,74 @@ def pending(config):
     return any((name, version) not in existing for name, version in versions(config).items())
 
 
-def check_version(config, base, enforce=True):
-    """Return the crates whose packaged inputs changed without a version bump."""
+def builds_binary(manifest, paths):
+    """Fail closed: a declared or Cargo-discoverable bin target counts.
+
+    The one rule for archives (release_content), source crates (check_version)
+    and extracted archives (tools/verify-packages.sh, via `builds-binary`).
+    """
+    return 'bin' in manifest or any(path == 'src/main.rs' or path.startswith('src/bin/') for path in paths)
+
+
+def directory_builds_binary(directory):
+    """builds_binary for a crate directory: a source crate or an extracted archive."""
+    return builds_binary(tomllib.loads((directory / 'Cargo.toml').read_text()),
+                         (path.relative_to(directory).as_posix() for path in (directory / 'src').rglob('*')))
+
+
+def release_content(files):
+    """Archive members that an already published version must keep identical.
+
+    The VCS revision always differs. Cargo embeds Cargo.lock in every package.
+    Builds that depend on a library resolve their own graph and never read it,
+    so a library's lockfile is not release content: a reused archive may carry
+    an older lockfile than the source tree. A crate with a bin target keeps it
+    as content, because `cargo install --locked` reads it.
+
+    This guard does not cover every reader of the embedded lockfile: `cargo
+    install --example NAME --locked` reads it too. Examples are an accepted
+    exception. Here they are corpus development tools, and because the family
+    shares one exact version, counting them would bring back a family-wide
+    bump for every lockfile change.
+    """
+    ignored = {'.cargo_vcs_info.json'}
+    if not builds_binary(tomllib.loads(files['Cargo.toml'].decode()), files):
+        ignored.add('Cargo.lock')
+    return {name: data for name, data in files.items() if name not in ignored}
+
+
+def workspace_references(manifest):
+    """[workspace.dependencies] keys a member manifest inherits, target tables included."""
+    tables = [manifest, *manifest.get('target', {}).values()]
+    return {name for table in tables for section in DEPENDENCY_TABLES
+            for name, value in table.get(section, {}).items() if isinstance(value, dict) and 'workspace' in value}
+
+
+def root_manifest_reaches(base, manifests, root=ROOT):
+    """Whether the root Cargo.toml change can reach a published package.
+
+    Over-approximates: only [workspace.dependencies] entries that none of
+    `manifests` inherits are exempt. Any other parsed difference counts.
+    """
+    old = tomllib.loads(git('show', base + ':Cargo.toml'))
+    new = tomllib.loads((root / 'Cargo.toml').read_text())
+    old_dependencies = old.get('workspace', {}).pop('dependencies', {})
+    new_dependencies = new.get('workspace', {}).pop('dependencies', {})
+    if old != new:
+        return True
+    changed = {name for name in old_dependencies.keys() | new_dependencies.keys()
+               if old_dependencies.get(name) != new_dependencies.get(name)}
+    return any(changed & workspace_references(manifest) for manifest in manifests)
+
+
+def check_version(config, base, enforce=True, root=ROOT):
+    """Return the crates whose packaged inputs changed without a version bump.
+
+    A library's embedded Cargo.lock is not release content (see
+    release_content), so a lockfile change alone never counts for a crate
+    without a bin target. A root Cargo.toml change counts unless it only
+    touches [workspace.dependencies] entries that no published crate inherits.
+    """
     R.require(R.SHA.fullmatch(base), 'base must be immutable revision')
     git('cat-file', '-e', base + '^{commit}')
     # First onboarding has no previous public-package policy. Real preparation
@@ -85,9 +153,14 @@ def check_version(config, base, enforce=True):
         return []
     previous = json.loads(git('show', base + ':policy/crate-release.json'))
     previous_names = {row['name']: row for row in previous['crates']}
-    current_versions = versions(config)
+    current_versions = versions(config, root)
     changed = set(git('diff', '--name-only', base, '--').splitlines())
     old_workspace = tomllib.loads(git('show', base + ':Cargo.toml')).get('workspace', {}).get('package', {})
+    manifests = {row['name']: tomllib.loads((root / row['path'] / 'Cargo.toml').read_text()) for row in config['crates']}
+    # Published manifests at both revisions: a reference added or removed here still counts.
+    references = [*manifests.values(), *(tomllib.loads(git('show', base + ':' + row['path'] + '/Cargo.toml'))
+                                         for row in previous['crates'])]
+    shared = bool(changed & TOOLCHAIN_FILES) or ('Cargo.toml' in changed and root_manifest_reaches(base, references, root))
     unbumped = []
     for row in config['crates']:
         if row['name'] not in previous_names:
@@ -99,12 +172,13 @@ def check_version(config, base, enforce=True):
             old_version = old_workspace['version']
         version = current_versions[row['name']]
         R.require(tuple(map(int, version.split('.'))) >= tuple(map(int, old_version.split('.'))), 'crate version moved backward')
-        package_changed = (row['path'] != prior['path'] or config['toolchain'] != previous['toolchain']
+        package_changed = (row['path'] != prior['path'] or config['toolchain'] != previous['toolchain'] or shared
             or any(path.startswith((row['path'] + '/', prior['path'] + '/', '.cargo/')) for path in changed)
-            or bool(changed & {'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml'}))
+            or ('Cargo.lock' in changed and directory_builds_binary(root / row['path'])))
         if package_changed and version == old_version:
             unbumped.append(row['name'])
-    R.require(not enforce or not unbumped, 'package content changed without reviewed version bump')
+    R.require(not enforce or not unbumped, 'package content changed without reviewed version bump; run '
+              f'`python3 tools/crate_prepare.py bump-version --base {base}` and commit the result')
     return unbumped
 
 
@@ -288,8 +362,11 @@ def stage_packages(config, current, previous, revision, destination, dry_run=Fal
         candidate_row = package_row(crate, current[name], candidate)
         R.verify_archive(candidate_row, candidate, revision)
         original_row, original_bytes = originals[name]
+        # The original bytes are reused unchanged below; only the comparison
+        # allows a library's embedded Cargo.lock to differ (see release_content).
         R.require(candidate_row['inventory'] == original_row['inventory'] and
-                  candidate_row['content_sha256'] == original_row['content_sha256'],
+                  release_content(R.archive(candidate, name, current[name])) ==
+                  release_content(R.archive(original_bytes, name, current[name])),
                   'owned crate version has changed package contents')
         rows[name], data[name] = original_row, original_bytes
     selected = [crate['name'] for crate in config['crates'] if crate['name'] not in originals]
@@ -380,11 +457,12 @@ def prepare(config, tag, output, archives=None, dry_run=False, source_packages=(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['check-version', 'bump-version', 'prepare', 'pending'])
+    parser.add_argument('operation', choices=['check-version', 'bump-version', 'prepare', 'pending', 'builds-binary'])
     parser.add_argument('--base'); parser.add_argument('--source-tag')
     parser.add_argument('--output', type=Path); parser.add_argument('--archives', type=Path)
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--source-package', action='append', default=[])
+    parser.add_argument('--directory', type=Path)
     args = parser.parse_args()
     config = R.policy()
     if args.operation == 'check-version':
@@ -394,6 +472,9 @@ def main():
         print(json.dumps({'bumped': bumped is not None, 'from': bumped and bumped[0], 'to': bumped and bumped[1]}))
     elif args.operation == 'pending':
         print(json.dumps({'pending': pending(config)}))
+    elif args.operation == 'builds-binary':
+        R.require(args.directory is not None, 'directory required')
+        print(json.dumps(directory_builds_binary(args.directory)))
     else:
         R.require(args.output is not None, 'output required')
         prepare(config, args.source_tag, args.output, args.archives, args.dry_run, args.source_package)

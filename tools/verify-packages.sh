@@ -29,6 +29,19 @@ for crate in "${crates[@]}"; do
   tar -xzf "${packages}/${crate}-${version}.crate" -C "${verification}"
 done
 
+# A library's embedded Cargo.lock is not release content, so a reused published
+# archive may lock versions that this offline cache no longer holds. Build each
+# library against the workspace lock; a crate with a bin target keeps its own.
+# crate_prepare.py's builds_binary is the one bin-target rule (also used by
+# release_content and check-version).
+for crate in "${crates[@]}"; do
+  extracted="${verification}/${crate}-${version}"
+  builds_binary=$(python3 tools/crate_prepare.py builds-binary --directory "${extracted}")
+  if [[ ${builds_binary} == false ]]; then
+    cp Cargo.lock "${extracted}/Cargo.lock"
+  fi
+done
+
 # These authored contracts must exist in the exact archives, including when
 # published library assets are omitted from a later source release.
 test -s "${verification}/atrinik-testkit-${version}/fixtures/minimal.arc"
