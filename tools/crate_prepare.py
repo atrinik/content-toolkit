@@ -177,7 +177,8 @@ def check_version(config, base, enforce=True, root=ROOT):
             or ('Cargo.lock' in changed and directory_builds_binary(root / row['path'])))
         if package_changed and version == old_version:
             unbumped.append(row['name'])
-    R.require(not enforce or not unbumped, 'package content changed without reviewed version bump')
+    R.require(not enforce or not unbumped, 'package content changed without reviewed version bump; run '
+              f'`python3 tools/crate_prepare.py bump-version --base {base}` and commit the result')
     return unbumped
 
 
