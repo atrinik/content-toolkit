@@ -450,9 +450,9 @@ pub fn import_map(source: &Document, identity: ImportIdentity) -> Result<ImportB
         "preview.jsonc",
         json!({
             "format":"tilewright.editor-preview/1","profile":{"id":PROFILE,"version":"1"},
-            "view":{"plane":"main","layer":0,"bounds":[0,0,parsed.dimensions[0],parsed.dimensions[1]]},
+            "view":{"plane":"main","layer":0,"bounds":view_bounds(parsed.dimensions)},
             "presentation":"schematic","resources":resources,"prototypes":prototypes,
-            "editing":{"movable_uids":mappings.iter().filter(|m|m.movable).map(|m|m.uid.clone()).collect::<Vec<_>>(),"terrain":[],"fields":[]}
+            "editing":{"movable_uids":mappings.iter().filter(|m|m.movable).map(|m|m.uid.clone()).collect::<Vec<_>>(),"terrain":[],"fields":[],"area":"plane"}
         }),
     )?;
     let manifest = ImportManifest {
@@ -486,6 +486,21 @@ pub fn import_map(source: &Document, identity: ImportIdentity) -> Result<ImportB
         supplemental_files,
         manifest,
     })
+}
+
+/// The editor draws, picks and edits one view window of at most 4,096 tiles
+/// and tiles the plane with windows of that size. A map that fits is one
+/// window; a larger one starts at the top-left window of at most 64 columns
+/// and as many rows as fit, and `editing.area: "plane"` lets every window of
+/// the plane edit, so the whole map is reachable by panning.
+fn view_bounds(dimensions: [i64; 2]) -> [i64; 4] {
+    const MAXIMUM_VIEW_TILES: i64 = 4096;
+    let [width, height] = dimensions;
+    if width * height <= MAXIMUM_VIEW_TILES {
+        return [0, 0, width, height];
+    }
+    let columns = width.min(64);
+    [0, 0, columns, height.min(MAXIMUM_VIEW_TILES / columns)]
 }
 
 fn project(mappings: &[Mapping], dimensions: [i64; 2]) -> Result<BTreeMap<String, Vec<u8>>> {
