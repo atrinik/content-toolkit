@@ -33,7 +33,7 @@ the SBOM records the complete license expressions.
 ## Tilewright World dependencies
 
 The nonpublished Classic adapter uses `tilewright-source` and
-`tilewright-jsonc` 0.1.0, Copyright 2026 Seraphina Studios, under the MIT
+`tilewright-jsonc` 0.2.0, Copyright 2026 Seraphina Studios, under the MIT
 License. Exact dependency license files remain in the generated release
 third-party license inventory. External Classic maps/art are not included
 in toolkit fixtures or release source.
