@@ -423,6 +423,51 @@ fn cli_layered_import_converts_credits_and_round_trips_moves() {
     ]);
     assert!(!imported["unsupported"].to_string().contains("glyphs"));
     fs::write(input.join("map"), ART_MAP).unwrap();
+    // Odd image names are no faces and an empty credit heading credits
+    // nothing; neither refuses the import.
+    fs::write(input.join("arch/items/odd name.png"), png()).unwrap();
+    fs::write(input.join("arch/items/LICENSE"), ":\n\tmarker.111.png\n").unwrap();
+    let fresh = |n: &str| {
+        for name in [format!("world{n}"), format!("state{n}")] {
+            fs::create_dir(f.0.join(&name)).unwrap();
+            fs::set_permissions(f.0.join(&name), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        args(&format!("world{n}"), &format!("state{n}"))
+    };
+    f.ok(&fresh("4").iter().map(String::as_str).collect::<Vec<_>>());
+    let catalog: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.0.join("world4/preview.jsonc")).unwrap()).unwrap();
+    assert_eq!(catalog["resources"][0]["author"], "Fixture Author");
+    // Links and hard links under arch refuse the import.
+    symlink("marker.111.png", input.join("arch/items/link.png")).unwrap();
+    assert!(
+        !f.run(&fresh("5").iter().map(String::as_str).collect::<Vec<_>>())
+            .status
+            .success()
+    );
+    fs::remove_file(input.join("arch/items/link.png")).unwrap();
+    fs::hard_link(
+        input.join("arch/items/marker.111.png"),
+        f.0.join("hard.png"),
+    )
+    .unwrap();
+    assert!(
+        !f.run(&fresh("6").iter().map(String::as_str).collect::<Vec<_>>())
+            .status
+            .success()
+    );
+    fs::remove_file(f.0.join("hard.png")).unwrap();
+    // A map showing more than 256 faces refuses before reading any image.
+    let many: String = (0..257)
+        .map(|i| format!("arch marker\nface many_{i}.111\nend\n"))
+        .collect();
+    let many = format!("arch map\nwidth 1\nheight 1\nend\n{many}");
+    fs::write(input.join("map"), &many).unwrap();
+    let mut too_many = fresh("7");
+    too_many[7] = digest(many.as_bytes());
+    let refused = f.run(&too_many.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("more than 256 faces"));
+    fs::write(input.join("map"), ART_MAP).unwrap();
     // An archetype the content does not define refuses the import.
     fs::write(input.join("arch/items/things.arc"), "Object tile\nend\n").unwrap();
     for name in ["world2", "state2"] {

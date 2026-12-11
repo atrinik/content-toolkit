@@ -98,6 +98,12 @@ pub struct Placement {
 }
 
 pub const ART_FORMAT: &str = "atrinik.classic-art/1";
+/// The most faces one layered import converts.
+pub const MAXIMUM_FACES: usize = 256;
+/// The most ATX1 bytes one layered import writes: with the 32 MiB of
+/// generated World and catalog files, a World root stays within the 64 MiB
+/// the adapter's roots list, and within the editor's 64 MiB of resources.
+pub const MAXIMUM_ART_BYTES: usize = 32 * 1024 * 1024;
 /// Classic layers 0 to 7, by index, as World render layer names.
 pub const LAYER_NAMES: [&str; 8] = [
     "sys", "floor", "mask", "item", "item2", "wall", "living", "effect",
@@ -514,9 +520,10 @@ fn validate_art(table: &ArtTable, archetypes: &BTreeSet<String>) -> Result<()> {
             return Err(error(format!("archetype {name} art record out of range")));
         }
     }
-    if table.faces.len() > MAX_ARCHETYPES {
+    if table.faces.len() > MAXIMUM_FACES {
         return Err(error("face count exceeds 256"));
     }
+    let mut art_bytes = 0u64;
     for (face, f) in &table.faces {
         safe_path(&f.source)?;
         if !bounded_text(face, 128)
@@ -530,6 +537,10 @@ fn validate_art(table: &ArtTable, archetypes: &BTreeSet<String>) -> Result<()> {
         {
             return Err(error(format!("face {face} art record invalid")));
         }
+        art_bytes += u64::from(f.width) * u64::from(f.height) * 4 + 12;
+    }
+    if art_bytes > MAXIMUM_ART_BYTES as u64 {
+        return Err(error("converted faces exceed 32 MiB"));
     }
     Ok(())
 }
@@ -669,6 +680,7 @@ pub fn import_map(
         // prototype with any raised object is drawn standing instead, which
         // puts the same art at the same place, lifted by z.
         let mut ground = art.is_some();
+        let mut has_ground = false;
         for render in mappings
             .iter()
             .filter(|m| &m.prototype == proto)
@@ -677,12 +689,13 @@ pub fn import_map(
             let on_ground = GROUND_LAYERS
                 .iter()
                 .any(|&l| LAYER_NAMES[l] == render.layer);
+            has_ground |= on_ground;
             if !on_ground || render.z != 0 {
-                if on_ground {
-                    standing_floors += 1;
-                }
                 ground = false;
             }
+        }
+        if has_ground && !ground {
+            standing_floors += 1;
         }
         if art.as_ref().is_some_and(|t| t.archetypes[arch].multipart) {
             multipart.insert(arch.clone());
@@ -715,7 +728,7 @@ pub fn import_map(
         }
         if standing_floors > 0 {
             unsupported.insert(format!(
-                "ground-layer objects with z drawn as standing art: {standing_floors}"
+                "ground-layer prototypes drawn as standing art: {standing_floors}"
             ));
         }
         insert(

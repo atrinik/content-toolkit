@@ -403,7 +403,7 @@ fn layered_import_projects_classic_layers_faces_and_anchors() {
     for line in [
         "multipart objects drawn at their head tile only, one tile wide: 1 archetypes",
         "faces without one matching image drawn as schematic glyphs: 1 prototypes",
-        "ground-layer objects with z drawn as standing art: 1",
+        "ground-layer prototypes drawn as standing art: 1",
     ] {
         assert!(b.manifest.unsupported.iter().any(|u| u == line), "{line}");
     }
@@ -492,6 +492,12 @@ fn art_tables_out_of_range_or_not_matching_the_map_refuse() {
         |t| t.faces.get_mut("tile.101").unwrap().notice = "a\nb".into(),
         |t| t.faces.get_mut("tile.101").unwrap().notice = "n".repeat(1025),
         |t| t.faces.get_mut("tile.101").unwrap().source = "../tile.png".into(),
+        // Three 2048x2047 faces are more than the 32 MiB of converted art.
+        |t| {
+            for f in t.faces.values_mut() {
+                (f.width, f.height) = (2048, 2047);
+            }
+        },
     ];
     for edit in edits {
         let mut table = art_table();

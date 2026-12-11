@@ -315,14 +315,14 @@ fn verify_supplements(
     Ok(())
 }
 
-/// Bounds for reading the content's `arch` tree.
+/// Bounds for reading the content's `arch` tree and its art.
 const ART_MAXIMUM_ENTRIES: usize = 65_536;
 const ART_MAXIMUM_DEPTH: usize = 16;
 const ART_MAXIMUM_ARCHETYPE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Resolve the art a map needs from `INPUT_ROOT/arch`: every archetype
 /// document and face image name go into the content catalog; then only the
-/// map's archetypes and faces are read, converted and credited.
+/// faces the map's objects show are read, converted and credited.
 fn content_art(
     input: &Path,
     source: &atrinik_source::Document,
@@ -334,7 +334,8 @@ fn content_art(
     let mut sources = Vec::new();
     let mut total = 0usize;
     for path in arcs {
-        let bytes = read_bounded(&input.join(&path), Limits::default().maximum_file_bytes)?;
+        let bytes = read_no_follow(input, &path, Limits::default().maximum_file_bytes)?
+            .ok_or_else(|| format!("archetype document too large: {path}"))?;
         total = total
             .checked_add(bytes.len())
             .filter(|t| *t <= ART_MAXIMUM_ARCHETYPE_BYTES)
@@ -362,31 +363,43 @@ fn content_art(
         .iter()
         .filter_map(|(arch, face)| face.clone().or_else(|| table.archetypes[arch].face.clone()))
         .collect();
+    if faces.len() > adapter::MAXIMUM_FACES {
+        return Err("map shows more than 256 faces".into());
+    }
     let mut licenses = BTreeMap::new();
     let mut converted = BTreeMap::new();
+    let mut art_bytes = 0usize;
     for face in faces {
-        // A face with no single image, or one that does not decode, is drawn
-        // as a schematic glyph; the import report counts them.
+        // A face with no single image, or one too large or refused by the
+        // reader, is drawn as a schematic glyph; the import report counts
+        // them.
         let Some(path) = catalog.face_path(&face).map(str::to_owned) else {
             continue;
         };
         if adapter::safe_path(&path).is_err() {
             continue;
         }
-        let png = read_bounded(&input.join(&path), adapter::png::MAXIMUM_FILE_BYTES)?;
+        let Some(png) = read_no_follow(input, &path, adapter::png::MAXIMUM_FILE_BYTES)? else {
+            continue;
+        };
         let Ok(image) = adapter::png::decode(&png) else {
             continue;
         };
+        let atx1 = image.atx1();
+        art_bytes = art_bytes
+            .checked_add(atx1.len())
+            .filter(|t| *t <= adapter::MAXIMUM_ART_BYTES)
+            .ok_or("converted faces exceed 32 MiB")?;
         let parts: Vec<&str> = path.split('/').collect();
         for depth in 1..parts.len() {
             let directory = parts[..depth].join("/");
             if license_dirs.contains(&directory) && !licenses.contains_key(&directory) {
-                let bytes = read_bounded(&input.join(&directory).join("LICENSE"), 1024 * 1024)?;
+                let bytes = read_no_follow(input, &format!("{directory}/LICENSE"), 1024 * 1024)?
+                    .ok_or_else(|| format!("credit record too large: {directory}/LICENSE"))?;
                 licenses.insert(directory, bytes);
             }
         }
         let (author, notice) = credit(&path, &licenses);
-        let atx1 = image.atx1();
         table.faces.insert(
             face.clone(),
             adapter::FaceArt {
@@ -404,47 +417,75 @@ fn content_art(
     Ok((table, converted))
 }
 
-/// List `INPUT_ROOT/arch` without following links: archetype documents,
-/// PNG images and the directories that hold a `LICENSE` file, as sorted
-/// paths relative to the root.
+const NO_FOLLOW: rustix::fs::OFlags = rustix::fs::OFlags::RDONLY
+    .union(rustix::fs::OFlags::CLOEXEC)
+    .union(rustix::fs::OFlags::NOFOLLOW)
+    .union(rustix::fs::OFlags::NONBLOCK);
+
+fn open_directory(parent: impl rustix::fd::AsFd, name: &str) -> Result<rustix::fd::OwnedFd> {
+    Ok(rustix::fs::openat(
+        parent,
+        name,
+        NO_FOLLOW | rustix::fs::OFlags::DIRECTORY,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|e| format!("content directory {name}: {e}"))?)
+}
+
+/// List `INPUT_ROOT/arch` through descriptor-relative opens that never follow
+/// a link: archetype documents, PNG images and the directories that hold a
+/// `LICENSE` file, as sorted paths relative to the root.
 fn walk_arch(input: &Path) -> Result<(Vec<String>, Vec<String>, BTreeSet<String>)> {
+    use rustix::fs::{Dir, FileType};
     let (mut arcs, mut pngs, mut licenses) = (Vec::new(), Vec::new(), BTreeSet::new());
-    let mut pending = vec![("arch".to_owned(), 0usize)];
+    let root = open_directory(
+        rustix::fs::CWD,
+        input.to_str().ok_or("input root is not UTF-8")?,
+    )?;
+    let mut pending = vec![(open_directory(&root, "arch")?, "arch".to_owned(), 0usize)];
     let mut seen = 0usize;
-    while let Some((directory, depth)) = pending.pop() {
-        if std::fs::symlink_metadata(input.join(&directory))?
-            .file_type()
-            .is_symlink()
-        {
-            return Err(format!("content link refused: {directory}").into());
-        }
-        for entry in std::fs::read_dir(input.join(&directory))? {
+    while let Some((directory, path, depth)) = pending.pop() {
+        let mut entries = Dir::read_from(&directory)?;
+        while let Some(entry) = entries.read() {
+            let entry = entry?;
+            let name = entry
+                .file_name()
+                .to_str()
+                .map_err(|_| "content path is not UTF-8")?
+                .to_owned();
+            if name == "." || name == ".." {
+                continue;
+            }
             seen += 1;
             if seen > ART_MAXIMUM_ENTRIES {
                 return Err("content arch tree exceeds 65,536 entries".into());
             }
-            let entry = entry?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| "content path is not UTF-8")?;
-            let path = format!("{directory}/{name}");
-            let kind = entry.file_type()?;
-            if kind.is_symlink() {
-                return Err(format!("content link refused: {path}").into());
-            } else if kind.is_dir() {
-                if depth + 1 > ART_MAXIMUM_DEPTH {
-                    return Err("content arch tree too deep".into());
+            let child = format!("{path}/{name}");
+            let kind = match entry.file_type() {
+                FileType::Unknown => FileType::from_raw_mode(
+                    rustix::fs::statat(
+                        &directory,
+                        name.as_str(),
+                        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+                    )?
+                    .st_mode,
+                ),
+                kind => kind,
+            };
+            match kind {
+                FileType::Directory => {
+                    if depth + 1 > ART_MAXIMUM_DEPTH {
+                        return Err("content arch tree too deep".into());
+                    }
+                    pending.push((open_directory(&directory, &name)?, child, depth + 1));
                 }
-                pending.push((path, depth + 1));
-            } else if kind.is_file() {
-                if name == "LICENSE" {
-                    licenses.insert(directory.clone());
-                } else if name.ends_with(".arc") {
-                    arcs.push(path);
-                } else if name.ends_with(".png") {
-                    pngs.push(path);
+                FileType::RegularFile if name == "LICENSE" => {
+                    licenses.insert(path.clone());
                 }
+                FileType::RegularFile if name.ends_with(".arc") => arcs.push(child),
+                FileType::RegularFile if name.ends_with(".png") => pngs.push(child),
+                FileType::Symlink => return Err(format!("content link refused: {child}").into()),
+                _ => {}
             }
         }
     }
@@ -453,17 +494,44 @@ fn walk_arch(input: &Path) -> Result<(Vec<String>, Vec<String>, BTreeSet<String>
     Ok((arcs, pngs, licenses))
 }
 
-fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>> {
+/// Read one file below `root` through descriptor-relative opens that never
+/// follow a link. The file must be regular with one link and must not change
+/// while it is read. `None` when it holds more than `maximum` bytes.
+fn read_no_follow(root: &Path, relative: &str, maximum: usize) -> Result<Option<Vec<u8>>> {
     use std::io::Read as _;
-    if !std::fs::symlink_metadata(path)?.file_type().is_file() {
-        return Err(format!("not a regular file: {}", path.display()).into());
+    use std::os::unix::fs::MetadataExt as _;
+    adapter::safe_path(relative)?;
+    let mut directory = open_directory(
+        rustix::fs::CWD,
+        root.to_str().ok_or("input root is not UTF-8")?,
+    )?;
+    let parts: Vec<&str> = relative.split('/').collect();
+    let (last, parents) = parts.split_last().ok_or("empty content path")?;
+    for part in parents {
+        directory = open_directory(&directory, part)?;
+    }
+    let mut file = std::fs::File::from(
+        rustix::fs::openat(&directory, *last, NO_FOLLOW, rustix::fs::Mode::empty())
+            .map_err(|e| format!("content file {relative}: {e}"))?,
+    );
+    let before = file.metadata()?;
+    if !before.is_file() || before.nlink() != 1 {
+        return Err(format!("content file must be a regular single-link file: {relative}").into());
+    }
+    if before.len() > maximum as u64 {
+        return Ok(None);
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?
+    (&mut file)
         .take(maximum as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > maximum {
-        return Err(format!("file too large: {}", path.display()).into());
+    let after = file.metadata()?;
+    if bytes.len() as u64 != before.len()
+        || after.len() != before.len()
+        || after.mtime() != before.mtime()
+        || after.mtime_nsec() != before.mtime_nsec()
+    {
+        return Err(format!("content file changed while read: {relative}").into());
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
