@@ -79,8 +79,10 @@ the adapter, import again into new roots.
 ## Layered preview with Classic art
 
 `import-map --art` reads `INPUT_ROOT/arch` (an `atrinik/content` checkout)
-without following links and within bounds: at most 65,536 entries, depth 16,
-64 MiB of archetype documents, 8 MiB per image. Every archetype document and
+through descriptor-relative opens that never follow a link, and within
+bounds: at most 65,536 entries, depth 16, 64 MiB of archetype documents.
+A link, a file with more than one hard link, or a file that changes while it
+is read refuses the import. Every archetype document and
 face image name goes into an `atrinik-catalog` catalog, with the corpus
 catalog's archetype rules; a face is the PNG image whose file stem is its
 name. Then only what the map uses is read:
@@ -95,8 +97,11 @@ name. Then only what the map uses is read:
 - For each face shown: its image, converted to ATX1 (straight-alpha RGBA8)
   by a bounded PNG reader in the adapter. Only the first frame and default
   facing are shown: the face named by `face`, never an animation frame or
-  a direction. A face with no single image, or one the reader refuses,
-  is drawn as an MIT schematic glyph and counted in the import report.
+  a direction. A face with no single image, an image over 8 MiB, or one the
+  reader refuses is drawn as an MIT schematic glyph and counted in the
+  import report; an image whose name is no catalog identity is no face.
+  A map that shows more than 256 faces, or whose converted faces exceed
+  32 MiB, refuses the import.
 
 The World profile is `atrinik.classic.layered`, version `1`. Its render
 layers are the Classic layers by name: `floor` (1) and `mask` (2) first, as
@@ -126,7 +131,10 @@ World and catalog from the original map and that record, without the content
 tree, and checks every face file against its recorded digest. The record is
 data, never export authority: export still writes only coordinate values at
 addresses regenerated from the original map, and refuses any change to a
-layer, sub-layer, z, face or prototype.
+layer, sub-layer, z, face or prototype. Those values are compared with the
+record in adapter state, which nothing the caller supplies pins: rewriting the
+record and its baseline together changes what export accepts as unchanged,
+never which bytes it writes.
 
 Converted art and imported Worlds belong only in the provisioned local roots;
 never commit them, attach them to issues or bundle them. This repository's tests

@@ -77,9 +77,17 @@ impl ContentCatalog {
                 .next()
                 .and_then(|name| name.strip_suffix(".png"))
                 .ok_or_else(|| error("face path must name a .png file"))?;
+            // An image whose name is no catalog identity is not a face any
+            // archetype can name; leave it out rather than refuse the map.
             let source = format!("content:{path}");
+            let (Ok(id), Ok(source_id)) = (
+                CatalogId::new(Domain::Face, NAMESPACE, stem),
+                SourceId::new(&source),
+            ) else {
+                continue;
+            };
             let marker = Document::parse(
-                SourceId::new(&source).map_err(|e| error(format!("face {path}: {e}")))?,
+                source_id,
                 Arc::<[u8]>::from(&b"face\n"[..]),
                 Limits::default(),
             )
@@ -88,11 +96,7 @@ impl ContentCatalog {
                 marker.source_id().clone(),
                 marker.revision(),
                 1,
-                vec![Definition::new(
-                    CatalogId::new(Domain::Face, NAMESPACE, stem)
-                        .map_err(|e| error(format!("face {path}: {e}")))?,
-                    Location::new(source, Span::new(0, 0)),
-                )],
+                vec![Definition::new(id, Location::new(source, Span::new(0, 0)))],
             ));
         }
         let catalog = Catalog::build(
@@ -241,7 +245,10 @@ pub fn credit(face_path: &str, licenses: &BTreeMap<String, Vec<u8>>) -> (String,
                 continue;
             }
             if !line.starts_with(char::is_whitespace) {
-                heading = trimmed.strip_suffix(':').map(str::trim);
+                heading = trimmed
+                    .strip_suffix(':')
+                    .map(str::trim)
+                    .filter(|h| !h.is_empty());
                 continue;
             }
             let (entry, note) = trimmed
