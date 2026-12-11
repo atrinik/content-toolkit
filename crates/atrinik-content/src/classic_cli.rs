@@ -328,7 +328,8 @@ fn content_art(
     source: &atrinik_source::Document,
 ) -> Result<(adapter::ArtTable, BTreeMap<String, Vec<u8>>)> {
     use adapter::art::{ArchetypeSource, ContentCatalog, credit};
-    let (archetypes, override_faces) = adapter::map_requirements(source)?;
+    let objects = adapter::map_requirements(source)?;
+    let archetypes: BTreeSet<&String> = objects.iter().map(|(arch, _)| arch).collect();
     let (arcs, pngs, license_dirs) = walk_arch(input)?;
     let mut sources = Vec::new();
     let mut total = 0usize;
@@ -351,16 +352,15 @@ fn content_art(
         archetypes: BTreeMap::new(),
         faces: BTreeMap::new(),
     };
-    for name in &archetypes {
+    for name in archetypes {
         table
             .archetypes
             .insert(name.clone(), catalog.archetype(name)?);
     }
-    let faces: BTreeSet<String> = table
-        .archetypes
-        .values()
-        .filter_map(|a| a.face.clone())
-        .chain(override_faces)
+    // The faces objects show: their own, else their archetype's.
+    let faces: BTreeSet<String> = objects
+        .iter()
+        .filter_map(|(arch, face)| face.clone().or_else(|| table.archetypes[arch].face.clone()))
         .collect();
     let mut licenses = BTreeMap::new();
     let mut converted = BTreeMap::new();
