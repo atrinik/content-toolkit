@@ -22,6 +22,8 @@ dependencies = [
 name = "atrinik-classic-adapter"
 version = "0.1.5"
 dependencies = [
+ "atrinik-catalog",
+ "atrinik-diagnostics",
  "atrinik-source",
  "atrinik-transaction",
  "rustix",
