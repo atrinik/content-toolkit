@@ -4,7 +4,8 @@
 ordinary Tilewright World project (`tilewright.world/1`, written and read with
 the released `tilewright-source` and `tilewright-jsonc` 0.2.0 crates). The
 generic Tilewright editor owns its preview, saving, history and undo/redo.
-The nonpublished `atrinik-classic-adapter` crate owns Classic semantics and lossless export;
+The nonpublished `atrinik-classic-adapter` crate owns Classic semantics and
+lossless export;
 there is no renderer, editor, GPU or gameplay dependency in this repository.
 Classic development continues. This is an offline schematic editing prototype,
 not a runtime cutover or a claim of Classic visual fidelity.
@@ -61,9 +62,9 @@ The catalog's view is the editor's starting window: the whole map when it has
 at most 4,096 tiles, otherwise the top-left window of at most 64 columns and
 as many rows as fit. `editing.area` is `"plane"`, so every window of the map's
 plane may edit and the whole map is reachable by panning. Each move lands
-inside the current window, so an object crosses a window edge in two moves,
-and an agent sandbox, whose view is always the catalog's, edits only the
-starting window. A move outside the original map bounds is still refused at
+inside the current window, so an object cannot be moved across a window
+edge, and an agent sandbox, whose view is always the catalog's, edits only
+the starting window. A move outside the original map bounds is still refused at
 export.
 
 Export regenerates the catalog and resources and compares them byte for byte,
