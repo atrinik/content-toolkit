@@ -468,20 +468,20 @@ fn single<'a>(block: &'a Block, key: &str) -> Result<Option<&'a str>> {
     }
 }
 
-/// What a layered import needs from the content: the archetypes the map
-/// places and the faces its objects name themselves.
-pub fn map_requirements(source: &Document) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
+/// What a layered import needs from the content: each object's archetype
+/// and the face it names itself, if any, in source order.
+pub fn map_requirements(source: &Document) -> Result<Vec<(String, Option<String>)>> {
     let parsed = parse_map(source)?;
-    let mut faces = BTreeSet::new();
-    for block in &parsed.objects {
-        if let Some(face) = single(block, "face")? {
-            faces.insert(face.to_owned());
-        }
-    }
-    Ok((
-        parsed.objects.iter().map(|b| b.arch.clone()).collect(),
-        faces,
-    ))
+    parsed
+        .objects
+        .iter()
+        .map(|block| {
+            Ok((
+                block.arch.clone(),
+                single(block, "face")?.map(str::to_owned),
+            ))
+        })
+        .collect()
 }
 
 // Hex encoding is injective, portable and stable, without lossy sanitizing.

@@ -403,6 +403,26 @@ fn cli_layered_import_converts_credits_and_round_trips_moves() {
             .replace("x 1\ny 2", "x 2\ny 0")
             .as_bytes()
     );
+    // An archetype whose every object names its own face needs only that
+    // face, not the archetype's.
+    let overridden: &[u8] = b"arch map\nwidth 1\nheight 1\nend\narch tile\nface marker.111\nend\n";
+    fs::write(input.join("map"), overridden).unwrap();
+    for name in ["world3", "state3"] {
+        fs::create_dir(f.0.join(name)).unwrap();
+        fs::set_permissions(f.0.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let imported = f.ok(&[
+        "import-map",
+        "--art",
+        &f.path("input"),
+        "map",
+        &f.path("world3"),
+        &f.path("state3"),
+        &commit,
+        &digest(overridden),
+    ]);
+    assert!(!imported["unsupported"].to_string().contains("glyphs"));
+    fs::write(input.join("map"), ART_MAP).unwrap();
     // An archetype the content does not define refuses the import.
     fs::write(input.join("arch/items/things.arc"), "Object tile\nend\n").unwrap();
     for name in ["world2", "state2"] {
