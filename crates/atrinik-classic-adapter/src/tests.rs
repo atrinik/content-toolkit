@@ -252,11 +252,23 @@ fn view_fits_the_editor_window_and_the_whole_plane_is_editable() {
         ([65, 64], [0, 0, 64, 64]),
         ([128, 40], [0, 0, 64, 40]),
         ([128, 128], [0, 0, 64, 64]),
+        ([40, 128], [0, 0, 40, 102]),
+        ([33, 128], [0, 0, 33, 124]),
     ] {
         let catalog = catalog(dimensions[0], dimensions[1]);
         assert_eq!(catalog["view"]["bounds"], json!(bounds), "{dimensions:?}");
-        assert!(bounds[2] * bounds[3] <= 4096);
         assert_eq!(catalog["editing"]["area"], json!("plane"));
+    }
+    for width in 1..=MAX_DIMENSION {
+        for height in 1..=MAX_DIMENSION {
+            let [x, y, w, h] = view_bounds([width, height]);
+            assert_eq!([x, y], [0, 0]);
+            assert!((1..=width).contains(&w) && (1..=height).contains(&h));
+            assert!(w * h <= 4096, "{width}x{height}");
+            if width * height <= 4096 {
+                assert_eq!([w, h], [width, height]);
+            }
+        }
     }
 }
 

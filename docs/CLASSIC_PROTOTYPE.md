@@ -3,8 +3,8 @@
 `atrinik-content classic` imports a separately supplied Classic map into an
 ordinary Tilewright World project (`tilewright.world/1`, written and read with
 the released `tilewright-source` and `tilewright-jsonc` 0.2.0 crates). The
-generic Tilewright editor owns its preview, saving, history and undo/redo. The nonpublished
-`atrinik-classic-adapter` crate owns Classic semantics and lossless export;
+generic Tilewright editor owns its preview, saving, history and undo/redo.
+The nonpublished `atrinik-classic-adapter` crate owns Classic semantics and lossless export;
 there is no renderer, editor, GPU or gameplay dependency in this repository.
 Classic development continues. This is an offline schematic editing prototype,
 not a runtime cutover or a claim of Classic visual fidelity.
@@ -60,8 +60,11 @@ overwrite/in-place flag. Repeated publication into an occupied root refuses.
 The catalog's view is the editor's starting window: the whole map when it has
 at most 4,096 tiles, otherwise the top-left window of at most 64 columns and
 as many rows as fit. `editing.area` is `"plane"`, so every window of the map's
-plane may edit and the whole map is reachable by panning. A move outside the
-original map bounds is still refused at export.
+plane may edit and the whole map is reachable by panning. Each move lands
+inside the current window, so an object crosses a window edge in two moves,
+and an agent sandbox, whose view is always the catalog's, edits only the
+starting window. A move outside the original map bounds is still refused at
+export.
 
 Export regenerates the catalog and resources and compares them byte for byte,
 so an export needs the adapter version that made the import. After upgrading
@@ -119,8 +122,8 @@ SHA-256 `53bc6fcb836588d21a48d3dbeba4ad496c168836dba41b4d4eaaf535ecb807a9`.
 It has a 5×14 footprint and 151 top-level placements; 107 have unique explicit
 x/y coordinates. Its World projection is byte-identical to the one imported from
 the earlier 7,055-byte revision (SHA-256 `ab84048e…`), which differed only in
-seven `no_pass` lines the projection does not carry. Stacked placements and omitted defaults are represented.
-Original z/align/zoom, layer/sub-layer, lighting, direction/animation, sky,
+seven `no_pass` lines the projection does not carry. Stacked placements and
+omitted defaults are represented. Original z/align/zoom, layer/sub-layer, lighting, direction/animation, sky,
 celestial data, music, region, messages and exits are retained and reported,
 but the geometric preview does not reproduce their gameplay or rendering.
 Nested inventories are preserved read-only in original source, not rendered.
