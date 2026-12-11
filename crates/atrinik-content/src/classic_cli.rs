@@ -16,7 +16,7 @@ use std::{
 use tilewright_source::Overlay;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "classic import-map INPUT_ROOT REL_MAP WORLD_ROOT STATE_ROOT SOURCE_COMMIT EXPECTED_ORIGINAL_SHA | classic export-preview STATE_ROOT WORLD_ROOT EXPECTED_ORIGINAL_SHA EXPECTED_WORLD_SHA | classic export-apply STATE_ROOT WORLD_ROOT EXPECTED_ORIGINAL_SHA EXPECTED_WORLD_SHA OUTPUT_ROOT NEW_REL_FILE EXPECTED_OUTPUT_SHA";
+const USAGE: &str = "classic import-map [--art] INPUT_ROOT REL_MAP WORLD_ROOT STATE_ROOT SOURCE_COMMIT EXPECTED_ORIGINAL_SHA | classic export-preview STATE_ROOT WORLD_ROOT EXPECTED_ORIGINAL_SHA EXPECTED_WORLD_SHA | classic export-apply STATE_ROOT WORLD_ROOT EXPECTED_ORIGINAL_SHA EXPECTED_WORLD_SHA OUTPUT_ROOT NEW_REL_FILE EXPECTED_OUTPUT_SHA";
 
 pub fn run(args: &[OsString]) -> Result<()> {
     let args: Vec<&str> = args
@@ -32,7 +32,17 @@ pub fn run(args: &[OsString]) -> Result<()> {
             state,
             commit,
             original,
-        ] => import(input, relative, world, state, commit, original),
+        ] => import(input, relative, world, state, commit, original, false),
+        [
+            "import-map",
+            "--art",
+            input,
+            relative,
+            world,
+            state,
+            commit,
+            original,
+        ] => import(input, relative, world, state, commit, original, true),
         ["export-preview", state, world, original, revision] => {
             export(state, world, original, revision, None)
         }
@@ -62,6 +72,7 @@ fn import(
     state_path: &str,
     commit: &str,
     original: &str,
+    with_art: bool,
 ) -> Result<()> {
     adapter::safe_path(relative)?;
     let file = read_source_file(
@@ -75,6 +86,12 @@ fn import(
         },
     )?;
     let source = adapter::parse_original(file.document.source_bytes())?;
+    let (art, face_bytes) = if with_art {
+        let (table, bytes) = content_art(Path::new(input), &source)?;
+        (Some(table), bytes)
+    } else {
+        (None, BTreeMap::new())
+    };
     let bundle = adapter::import_map(
         &source,
         ImportIdentity {
@@ -84,6 +101,7 @@ fn import(
             original_sha256: original.into(),
             license: "GPL-2.0-only; external authored map, preserve its original notices".into(),
         },
+        art,
     )?;
     let mut world = checked_private_root(Path::new(world_path))?;
     let mut state = checked_private_root(Path::new(state_path))?;
@@ -119,6 +137,9 @@ fn import(
         .chain(bundle.supplemental_files.iter())
     {
         world.publish_fresh(p, b)?;
+    }
+    for (p, face) in &bundle.face_files {
+        world.publish_fresh(p, &face_bytes[face])?;
     }
     world.publish_fresh("world.jsonc", &bundle.world_files["world.jsonc"])?;
     let loaded = tilewright_source::load_edited_in(
@@ -199,7 +220,7 @@ fn export(
     // them catches tampering even though World rightly excludes them from its
     // authored-source digest.
     let identity: adapter::ImportManifest = serde_json::from_slice(&manifest)?;
-    let regenerated = adapter::import_map(&source, identity.identity)?;
+    let regenerated = adapter::import_map(&source, identity.identity, identity.art)?;
     verify_supplements(&world, &names, &regenerated)?;
     let documents = files(
         &world,
@@ -266,7 +287,12 @@ fn verify_supplements(
         .filter(|p| p.as_str() == "preview.jsonc" || p.starts_with("preview-assets/"))
         .cloned()
         .collect();
-    let expected: BTreeSet<_> = bundle.supplemental_files.keys().cloned().collect();
+    let expected: BTreeSet<_> = bundle
+        .supplemental_files
+        .keys()
+        .chain(bundle.face_files.keys())
+        .cloned()
+        .collect();
     if actual != expected {
         return Err("preview supplemental inventory changed".into());
     }
@@ -275,5 +301,169 @@ fn verify_supplements(
             return Err(format!("preview supplemental bytes changed: {p}").into());
         }
     }
+    // Face images are not regenerated (export has no content tree); each must
+    // still match the digest its import recorded.
+    let faces = bundle.manifest.art.as_ref().map(|a| &a.faces);
+    for (p, face) in &bundle.face_files {
+        let recorded = faces
+            .and_then(|f| f.get(face))
+            .ok_or("face file without an art record")?;
+        if adapter::digest(&root.read(p, 16 * 1024 * 1024 + 12)?) != recorded.sha256 {
+            return Err(format!("preview face bytes changed: {p}").into());
+        }
+    }
     Ok(())
+}
+
+/// Bounds for reading the content's `arch` tree.
+const ART_MAXIMUM_ENTRIES: usize = 65_536;
+const ART_MAXIMUM_DEPTH: usize = 16;
+const ART_MAXIMUM_ARCHETYPE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Resolve the art a map needs from `INPUT_ROOT/arch`: every archetype
+/// document and face image name go into the content catalog; then only the
+/// map's archetypes and faces are read, converted and credited.
+fn content_art(
+    input: &Path,
+    source: &atrinik_source::Document,
+) -> Result<(adapter::ArtTable, BTreeMap<String, Vec<u8>>)> {
+    use adapter::art::{ArchetypeSource, ContentCatalog, credit};
+    let (archetypes, override_faces) = adapter::map_requirements(source)?;
+    let (arcs, pngs, license_dirs) = walk_arch(input)?;
+    let mut sources = Vec::new();
+    let mut total = 0usize;
+    for path in arcs {
+        let bytes = read_bounded(&input.join(&path), Limits::default().maximum_file_bytes)?;
+        total = total
+            .checked_add(bytes.len())
+            .filter(|t| *t <= ART_MAXIMUM_ARCHETYPE_BYTES)
+            .ok_or("archetype documents exceed 64 MiB")?;
+        let document = atrinik_source::Document::parse(
+            SourceId::new(format!("content:{path}"))?,
+            bytes,
+            Limits::default(),
+        )?;
+        sources.push(ArchetypeSource { path, document });
+    }
+    let catalog = ContentCatalog::build(sources, &pngs)?;
+    let mut table = adapter::ArtTable {
+        format: adapter::ART_FORMAT.to_owned(),
+        archetypes: BTreeMap::new(),
+        faces: BTreeMap::new(),
+    };
+    for name in &archetypes {
+        table
+            .archetypes
+            .insert(name.clone(), catalog.archetype(name)?);
+    }
+    let faces: BTreeSet<String> = table
+        .archetypes
+        .values()
+        .filter_map(|a| a.face.clone())
+        .chain(override_faces)
+        .collect();
+    let mut licenses = BTreeMap::new();
+    let mut converted = BTreeMap::new();
+    for face in faces {
+        // A face with no single image, or one that does not decode, is drawn
+        // as a schematic glyph; the import report counts them.
+        let Some(path) = catalog.face_path(&face).map(str::to_owned) else {
+            continue;
+        };
+        if adapter::safe_path(&path).is_err() {
+            continue;
+        }
+        let png = read_bounded(&input.join(&path), adapter::png::MAXIMUM_FILE_BYTES)?;
+        let Ok(image) = adapter::png::decode(&png) else {
+            continue;
+        };
+        let parts: Vec<&str> = path.split('/').collect();
+        for depth in 1..parts.len() {
+            let directory = parts[..depth].join("/");
+            if license_dirs.contains(&directory) && !licenses.contains_key(&directory) {
+                let bytes = read_bounded(&input.join(&directory).join("LICENSE"), 1024 * 1024)?;
+                licenses.insert(directory, bytes);
+            }
+        }
+        let (author, notice) = credit(&path, &licenses);
+        let atx1 = image.atx1();
+        table.faces.insert(
+            face.clone(),
+            adapter::FaceArt {
+                source: path,
+                source_sha256: adapter::digest(&png),
+                sha256: adapter::digest(&atx1),
+                width: image.width,
+                height: image.height,
+                author,
+                notice,
+            },
+        );
+        converted.insert(face, atx1);
+    }
+    Ok((table, converted))
+}
+
+/// List `INPUT_ROOT/arch` without following links: archetype documents,
+/// PNG images and the directories that hold a `LICENSE` file, as sorted
+/// paths relative to the root.
+fn walk_arch(input: &Path) -> Result<(Vec<String>, Vec<String>, BTreeSet<String>)> {
+    let (mut arcs, mut pngs, mut licenses) = (Vec::new(), Vec::new(), BTreeSet::new());
+    let mut pending = vec![("arch".to_owned(), 0usize)];
+    let mut seen = 0usize;
+    while let Some((directory, depth)) = pending.pop() {
+        if std::fs::symlink_metadata(input.join(&directory))?
+            .file_type()
+            .is_symlink()
+        {
+            return Err(format!("content link refused: {directory}").into());
+        }
+        for entry in std::fs::read_dir(input.join(&directory))? {
+            seen += 1;
+            if seen > ART_MAXIMUM_ENTRIES {
+                return Err("content arch tree exceeds 65,536 entries".into());
+            }
+            let entry = entry?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "content path is not UTF-8")?;
+            let path = format!("{directory}/{name}");
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                return Err(format!("content link refused: {path}").into());
+            } else if kind.is_dir() {
+                if depth + 1 > ART_MAXIMUM_DEPTH {
+                    return Err("content arch tree too deep".into());
+                }
+                pending.push((path, depth + 1));
+            } else if kind.is_file() {
+                if name == "LICENSE" {
+                    licenses.insert(directory.clone());
+                } else if name.ends_with(".arc") {
+                    arcs.push(path);
+                } else if name.ends_with(".png") {
+                    pngs.push(path);
+                }
+            }
+        }
+    }
+    arcs.sort();
+    pngs.sort();
+    Ok((arcs, pngs, licenses))
+}
+
+fn read_bounded(path: &Path, maximum: usize) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+    if !std::fs::symlink_metadata(path)?.file_type().is_file() {
+        return Err(format!("not a regular file: {}", path.display()).into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(maximum as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > maximum {
+        return Err(format!("file too large: {}", path.display()).into());
+    }
+    Ok(bytes)
 }

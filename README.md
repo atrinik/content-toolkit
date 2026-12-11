@@ -55,8 +55,9 @@ release builds, and a release dry run.
 
 ## Classic map prototype
 
-The nonpublished [Classic schematic adapter](docs/CLASSIC_PROTOTYPE.md) imports
-external maps into released Tilewright World files and exports only verified
+The nonpublished [Classic map adapter](docs/CLASSIC_PROTOTYPE.md) imports
+external maps into released Tilewright World files, with a schematic preview or
+a layered one that shows the content's own art, and exports only verified
 coordinate changes through the existing lossless transaction engine. Generic
 preview and history remain in Tilewright; Classic source stays authoritative.
 

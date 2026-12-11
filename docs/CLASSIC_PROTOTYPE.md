@@ -1,4 +1,4 @@
-# Classic schematic prototype
+# Classic map prototype
 
 `atrinik-content classic` imports a separately supplied Classic map into an
 ordinary Tilewright World project (`tilewright.world/1`, written and read with
@@ -7,8 +7,9 @@ generic Tilewright editor owns its preview, saving, history and undo/redo.
 The nonpublished `atrinik-classic-adapter` crate owns Classic semantics and
 lossless export;
 there is no renderer, editor, GPU or gameplay dependency in this repository.
-Classic development continues. This is an offline schematic editing prototype,
-not a runtime cutover or a claim of Classic visual fidelity.
+Classic development continues. This is an offline editing prototype with a
+schematic or a layered preview, not a runtime cutover or a claim of Classic
+visual fidelity.
 
 ## Input, output and commands
 
@@ -21,7 +22,7 @@ absolute and canonical without symlinks. The provisioner owns that separation;
 no command silently creates an arbitrary root or changes its permissions.
 
 ```text
-atrinik-content classic import-map INPUT_ROOT REL_MAP WORLD_ROOT STATE_ROOT SOURCE_COMMIT EXPECTED_ORIGINAL_SHA
+atrinik-content classic import-map [--art] INPUT_ROOT REL_MAP WORLD_ROOT STATE_ROOT SOURCE_COMMIT EXPECTED_ORIGINAL_SHA
 atrinik-content classic export-preview STATE_ROOT WORLD_ROOT EXPECTED_ORIGINAL_SHA EXPECTED_WORLD_SHA
 atrinik-content classic export-apply STATE_ROOT WORLD_ROOT EXPECTED_ORIGINAL_SHA EXPECTED_WORLD_SHA OUTPUT_ROOT NEW_REL_FILE EXPECTED_OUTPUT_SHA
 ```
@@ -30,7 +31,8 @@ atrinik-content classic export-apply STATE_ROOT WORLD_ROOT EXPECTED_ORIGINAL_SHA
 the map SHA-256 is independently supplied and verified. Import returns JSON
 with the World revision, placement/movable counts and unsupported features.
 The source input is read through the toolkit's existing no-follow reader and
-never written. No exit, script, media name or other source reference is followed.
+never written. No exit, script or other source reference is followed; only
+`--art` reads archetypes and face images, from the same input root (below).
 
 The World root contains ordinary `world.jsonc`, `profile`, `defs` and `planes`
 files, plus the strict `tilewright.editor-preview/1` catalog and standalone ATX1
@@ -38,6 +40,9 @@ resources in `preview-assets`. Every placement, including floors, is an explicit
 object. The profile is `atrinik.classic.schematic`, version `1`. Source-order
 ordinal UIDs (`classic_0`, etc.) belong to this import only; archetype names map
 injectively to bounded hexadecimal prototype IDs.
+
+Without `--art` the preview is schematic, as described above. With it the
+preview is layered (next section).
 
 Adapter state contains exact `original.map`, `import.json` and `baseline/`
 source snapshots. Treat this state as immutable; a new import uses new roots.
@@ -70,6 +75,62 @@ export.
 Export regenerates the catalog and resources and compares them byte for byte,
 so an export needs the adapter version that made the import. After upgrading
 the adapter, import again into new roots.
+
+## Layered preview with Classic art
+
+`import-map --art` reads `INPUT_ROOT/arch` (an `atrinik/content` checkout)
+without following links and within bounds: at most 65,536 entries, depth 16,
+64 MiB of archetype documents, 8 MiB per image. Every archetype document and
+face image name goes into an `atrinik-catalog` catalog, with the corpus
+catalog's archetype rules; a face is the PNG image whose file stem is its
+name. Then only what the map uses is read:
+
+- For each archetype the map places: its own `layer`, `sub_layer`, `z` and
+  `face`, and whether a `More` record joins it to another part (multipart).
+  An unknown, duplicated or inheriting archetype, or a repeated conflicting
+  value, refuses the import.
+- For each object: the map's own `layer`, `sub_layer`, `z` and `face`
+  override the archetype's. Layers must be 0 to 7, `sub_layer` fit 16 bits
+  and `z` 32 bits.
+- For each face shown: its image, converted to ATX1 (straight-alpha RGBA8)
+  by a bounded PNG reader in the adapter. Only the first frame and default
+  facing are shown: the face named by `face`, never an animation frame or
+  a direction. A face with no single image, or one the reader refuses,
+  is drawn as an MIT schematic glyph and counted in the import report.
+
+The World profile is `atrinik.classic.layered`, version `1`. Its render
+layers are the Classic layers by name: `floor` (1) and `mask` (2) first, as
+the editor's ground layers, then `sys` (0), `item` (3), `item2` (4), `wall`
+(5), `living` (6) and `effect` (7). Each object carries its layer and, when
+not 0, its `sub_layer` and `z`. Each archetype is one prototype, plus one per
+other face its objects name (`arch_<hex>.<n>`). A prototype is drawn as
+ground art when all its objects are on a ground layer with `z` 0, otherwise
+as standing art: ground art cannot be raised, and standing art puts the same
+image at the same place, lifted by `z`. A multipart object is drawn at its
+head tile only, one tile wide, and reported.
+
+The catalog is `tilewright.editor-preview/2`, presentation `authored`. Face
+resources have the license `project`; the schematic glyphs stay `MIT`. Each
+face's author and notice come from the directory-local `LICENSE` records of
+`atrinik/content`: from the top of the path down, the first record that names
+the next directory or the file itself credits the image, with the record's
+heading as the notice. An image no record covers is credited "Unattributed",
+with a notice that its author and license are unknown. These credits are the
+content repository's own records, not a license review: whether the art may be
+copied, rendered or shared is for the person using it to check, and the
+editor marks every image it makes while project art is loaded.
+
+The manifest records the art it used (each archetype's values, and each face's
+source path, PNG and ATX1 digests, size and credit). Export regenerates the
+World and catalog from the original map and that record, without the content
+tree, and checks every face file against its recorded digest. The record is
+data, never export authority: export still writes only coordinate values at
+addresses regenerated from the original map, and refuses any change to a
+layer, sub-layer, z, face or prototype.
+
+Converted art and imported Worlds belong only in the provisioned local roots;
+never commit them, attach them to issues or bundle them. This repository's tests
+use generated pixels and newly authored MIT archetype and credit fixtures.
 
 ## Export boundary
 
@@ -125,8 +186,10 @@ x/y coordinates. Its World projection is byte-identical to the one imported from
 the earlier 7,055-byte revision (SHA-256 `ab84048e…`), which differed only in
 seven `no_pass` lines the projection does not carry. Stacked placements and
 omitted defaults are represented. Original z/align/zoom, layer/sub-layer, lighting, direction/animation, sky,
-celestial data, music, region, messages and exits are retained and reported,
-but the geometric preview does not reproduce their gameplay or rendering.
+celestial data, music, region, messages and exits are retained and reported.
+The schematic preview reproduces none of their gameplay or rendering; the
+layered one draws layer, sub-layer, z and the first frame of each face, and
+nothing else.
 Nested inventories are preserved read-only in original source, not rendered.
 Structural insertion/deletion, terrain paint, map resizing and coordinate
 insertion require a separately reviewed adapter extension.
