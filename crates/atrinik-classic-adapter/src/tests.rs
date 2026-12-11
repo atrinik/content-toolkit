@@ -234,6 +234,33 @@ fn deterministic_fresh_authored_assets_have_exact_atx1_contract() {
 }
 
 #[test]
+fn view_fits_the_editor_window_and_the_whole_plane_is_editable() {
+    let catalog = |width: i64, height: i64| -> Value {
+        let text = format!(
+            "arch map\nwidth {width}\nheight {height}\nend\narch marker\nx {}\ny {}\nend\n",
+            width - 1,
+            height - 1
+        );
+        let source = parse_original(text.as_bytes()).unwrap();
+        let bundle = import_map(&source, identity(text.as_bytes())).unwrap();
+        serde_json::from_slice(&bundle.supplemental_files["preview.jsonc"]).unwrap()
+    };
+    for (dimensions, bounds) in [
+        ([5, 6], [0, 0, 5, 6]),
+        ([64, 64], [0, 0, 64, 64]),
+        ([10, 128], [0, 0, 10, 128]),
+        ([65, 64], [0, 0, 64, 64]),
+        ([128, 40], [0, 0, 64, 40]),
+        ([128, 128], [0, 0, 64, 64]),
+    ] {
+        let catalog = catalog(dimensions[0], dimensions[1]);
+        assert_eq!(catalog["view"]["bounds"], json!(bounds), "{dimensions:?}");
+        assert!(bounds[2] * bounds[3] <= 4096);
+        assert_eq!(catalog["editing"]["area"], json!("plane"));
+    }
+}
+
+#[test]
 fn encoded_output_budget_includes_escaping_and_final_newline() {
     assert_eq!(encode_bounded(&"a", 4).unwrap(), b"\"a\"\n");
     assert!(encode_bounded(&"a", 3).is_err());

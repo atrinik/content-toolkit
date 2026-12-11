@@ -100,6 +100,6 @@ does not change their historical content-repository terms.
 generator are newly authored MIT work. Classic interpretation uses this
 repository's existing canonical records and transaction APIs, without copying
 GPL Python tooling. Tilewright source/JSONC are consumed from released MIT
-0.1.0 registry crates. External GPL maps remain outside distributable source
+0.2.0 registry crates. External GPL maps remain outside distributable source
 and retain exact bytes/notices in separately provisioned adapter state. No
 original Classic art is bundled.

@@ -1,8 +1,9 @@
 # Classic schematic prototype
 
 `atrinik-content classic` imports a separately supplied Classic map into an
-ordinary Tilewright World 0.1.0 project. The generic Tilewright editor owns its
-preview, transaction history and undo/redo. The nonpublished
+ordinary Tilewright World project (`tilewright.world/1`, written and read with
+the released `tilewright-source` and `tilewright-jsonc` 0.2.0 crates). The
+generic Tilewright editor owns its preview, saving, history and undo/redo. The nonpublished
 `atrinik-classic-adapter` crate owns Classic semantics and lossless export;
 there is no renderer, editor, GPU or gameplay dependency in this repository.
 Classic development continues. This is an offline schematic editing prototype,
@@ -45,12 +46,26 @@ The original map remains separately licensed GPL content, outside MIT source
 archives. The generated geometric schematic glyphs are newly authored MIT
 pixels; no Classic artwork is copied or licensed by this adapter.
 
-Open the World root in the generic editor. Move only a UID listed as movable.
-Use its existing pending/accept/cancel and undo/redo workflow. Export reads only
-committed World files. Supply the editor's current full World revision, inspect
-the JSON preview (original/output digests and exact value replacements), then
+Open the World root in the generic editor through its own provisioning helper,
+which copies it into a fresh session; editor 1.122.0 (World 0.2.6, renderer
+0.8.0) opens, edits and exports it. Move only a UID listed as movable. The
+editor saves every edit, undo and redo at once as its own change; there is no
+pending, accept or cancel step. Export reads only the committed World files of
+the session. Supply the session World's current full revision (the editor's
+read-only `lint --json` reports it as `revision`), inspect the JSON
+preview (original/output digests and exact value replacements), then
 explicitly apply that output digest to a fresh export root. No command has an
 overwrite/in-place flag. Repeated publication into an occupied root refuses.
+
+The catalog's view is the editor's starting window: the whole map when it has
+at most 4,096 tiles, otherwise the top-left window of at most 64 columns and
+as many rows as fit. `editing.area` is `"plane"`, so every window of the map's
+plane may edit and the whole map is reachable by panning. A move outside the
+original map bounds is still refused at export.
+
+Export regenerates the catalog and resources and compares them byte for byte,
+so an export needs the adapter version that made the import. After upgrading
+the adapter, import again into new roots.
 
 ## Export boundary
 
@@ -99,10 +114,12 @@ hostile processes with the same UID or arbitrary root-alias provisioning.
 ## Coverage and bounds
 
 The external representative map is `maps/shattered_islands/deserted_tutorial_island/ship_lower_deck`
-at content revision `60398f91cd5dc7d0523e6f6b601e237efa84b7c0`, 7,055 bytes,
-SHA-256 `ab84048e5a9c4480962e475ccd50ff962ac1e8d04e43e3c1f5345da4e7847e87`.
+at content revision `a032ed24ce8a49eddcce704cba4e0465dad29071`, 6,985 bytes,
+SHA-256 `53bc6fcb836588d21a48d3dbeba4ad496c168836dba41b4d4eaaf535ecb807a9`.
 It has a 5×14 footprint and 151 top-level placements; 107 have unique explicit
-x/y coordinates. Stacked placements and omitted defaults are represented.
+x/y coordinates. Its World projection is byte-identical to the one imported from
+the earlier 7,055-byte revision (SHA-256 `ab84048e…`), which differed only in
+seven `no_pass` lines the projection does not carry. Stacked placements and omitted defaults are represented.
 Original z/align/zoom, layer/sub-layer, lighting, direction/animation, sky,
 celestial data, music, region, messages and exits are retained and reported,
 but the geometric preview does not reproduce their gameplay or rendering.
