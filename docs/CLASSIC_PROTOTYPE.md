@@ -5,8 +5,8 @@ ordinary Tilewright World project (`tilewright.world/1`, written and read with
 the released `tilewright-source` and `tilewright-jsonc` 0.2.0 crates). The
 generic Tilewright editor owns its preview, saving, history and undo/redo.
 The nonpublished `atrinik-classic-adapter` crate owns Classic semantics and
-lossless export;
-there is no renderer, editor, GPU or gameplay dependency in this repository.
+lossless export; there is no renderer, editor, GPU or gameplay dependency in
+this repository.
 Classic development continues. This is an offline editing prototype with a
 schematic or a layered preview, not a runtime cutover or a claim of Classic
 visual fidelity.
@@ -83,10 +83,10 @@ through descriptor-relative opens that never follow a link, and within
 bounds: at most 65,536 entries, depth 16, 64 MiB of archetype documents.
 A link anywhere under `arch` or in the input root's path, or a file it reads
 (archetype documents, the faces the map shows and their credit records) that
-has more than one hard link or changes while it is read, refuses the import. Every archetype document and
-face image name goes into an `atrinik-catalog` catalog, with the corpus
-catalog's archetype rules; a face is the PNG image whose file stem is its
-name. Then only what the map uses is read:
+has more than one hard link or changes while it is read, refuses the import.
+Every archetype document and face image name goes into an `atrinik-catalog`
+catalog, with the corpus catalog's archetype rules; a face is the PNG image
+whose file stem is its name. Then only what the map uses is read:
 
 - For each archetype the map places: its own `layer`, `sub_layer`, `z` and
   `face`, and whether a `More` record joins it to another part (multipart).
