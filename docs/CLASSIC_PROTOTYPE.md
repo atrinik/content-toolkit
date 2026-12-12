@@ -81,8 +81,9 @@ the adapter, import again into new roots.
 `import-map --art` reads `INPUT_ROOT/arch` (an `atrinik/content` checkout)
 through descriptor-relative opens that never follow a link, and within
 bounds: at most 65,536 entries, depth 16, 64 MiB of archetype documents.
-A link, a file with more than one hard link, or a file that changes while it
-is read refuses the import. Every archetype document and
+A link anywhere under `arch` or in the input root's path, or a file it reads
+(archetype documents, the faces the map shows and their credit records) that
+has more than one hard link or changes while it is read, refuses the import. Every archetype document and
 face image name goes into an `atrinik-catalog` catalog, with the corpus
 catalog's archetype rules; a face is the PNG image whose file stem is its
 name. Then only what the map uses is read:

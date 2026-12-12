@@ -439,23 +439,23 @@ fn cli_layered_import_converts_credits_and_round_trips_moves() {
         serde_json::from_slice(&fs::read(f.0.join("world4/preview.jsonc")).unwrap()).unwrap();
     assert_eq!(catalog["resources"][0]["author"], "Fixture Author");
     // Links and hard links under arch refuse the import.
+    let refusal = |n: &str| {
+        let o = f.run(&fresh(n).iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(!o.status.success());
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
     symlink("marker.111.png", input.join("arch/items/link.png")).unwrap();
-    assert!(
-        !f.run(&fresh("5").iter().map(String::as_str).collect::<Vec<_>>())
-            .status
-            .success()
-    );
+    assert!(refusal("5").contains("content link refused: arch/items/link.png"));
     fs::remove_file(input.join("arch/items/link.png")).unwrap();
+    symlink("items", input.join("arch/linked")).unwrap();
+    assert!(refusal("5b").contains("content link refused: arch/linked"));
+    fs::remove_file(input.join("arch/linked")).unwrap();
     fs::hard_link(
         input.join("arch/items/marker.111.png"),
         f.0.join("hard.png"),
     )
     .unwrap();
-    assert!(
-        !f.run(&fresh("6").iter().map(String::as_str).collect::<Vec<_>>())
-            .status
-            .success()
-    );
+    assert!(refusal("6").contains("single-link"));
     fs::remove_file(f.0.join("hard.png")).unwrap();
     // A map showing more than 256 faces refuses before reading any image.
     let many: String = (0..257)

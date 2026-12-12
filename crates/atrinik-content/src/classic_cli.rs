@@ -330,11 +330,12 @@ fn content_art(
     use adapter::art::{ArchetypeSource, ContentCatalog, credit};
     let objects = adapter::map_requirements(source)?;
     let archetypes: BTreeSet<&String> = objects.iter().map(|(arch, _)| arch).collect();
-    let (arcs, pngs, license_dirs) = walk_arch(input)?;
+    let root = open_root(input)?;
+    let (arcs, pngs, license_dirs) = walk_arch(&root)?;
     let mut sources = Vec::new();
     let mut total = 0usize;
     for path in arcs {
-        let bytes = read_no_follow(input, &path, Limits::default().maximum_file_bytes)?
+        let bytes = read_no_follow(&root, &path, Limits::default().maximum_file_bytes)?
             .ok_or_else(|| format!("archetype document too large: {path}"))?;
         total = total
             .checked_add(bytes.len())
@@ -379,7 +380,7 @@ fn content_art(
         if adapter::safe_path(&path).is_err() {
             continue;
         }
-        let Some(png) = read_no_follow(input, &path, adapter::png::MAXIMUM_FILE_BYTES)? else {
+        let Some(png) = read_no_follow(&root, &path, adapter::png::MAXIMUM_FILE_BYTES)? else {
             continue;
         };
         let Ok(image) = adapter::png::decode(&png) else {
@@ -394,7 +395,7 @@ fn content_art(
         for depth in 1..parts.len() {
             let directory = parts[..depth].join("/");
             if license_dirs.contains(&directory) && !licenses.contains_key(&directory) {
-                let bytes = read_no_follow(input, &format!("{directory}/LICENSE"), 1024 * 1024)?
+                let bytes = read_no_follow(&root, &format!("{directory}/LICENSE"), 1024 * 1024)?
                     .ok_or_else(|| format!("credit record too large: {directory}/LICENSE"))?;
                 licenses.insert(directory, bytes);
             }
@@ -432,19 +433,46 @@ fn open_directory(parent: impl rustix::fd::AsFd, name: &str) -> Result<rustix::f
     .map_err(|e| format!("content directory {name}: {e}"))?)
 }
 
+/// Open the absolute input root once, one component at a time from `/`,
+/// never following a link, as the transaction store opens its roots.
+fn open_root(input: &Path) -> Result<rustix::fd::OwnedFd> {
+    if !input.is_absolute() {
+        return Err("input root must be absolute".into());
+    }
+    let mut directory = open_directory(rustix::fs::CWD, "/")?;
+    for part in input.components().skip(1) {
+        let part = part.as_os_str().to_str().ok_or("input root is not UTF-8")?;
+        if matches!(part, "." | "..") {
+            return Err("input root must be canonical".into());
+        }
+        directory = open_directory(&directory, part)?;
+    }
+    Ok(directory)
+}
+
+/// Open a directory below the root by its relative path, one component at a
+/// time, never following a link.
+fn open_below(root: &rustix::fd::OwnedFd, relative: &str) -> Result<rustix::fd::OwnedFd> {
+    let mut parts = relative.split('/');
+    let mut directory = open_directory(root, parts.next().ok_or("empty content path")?)?;
+    for part in parts {
+        directory = open_directory(&directory, part)?;
+    }
+    Ok(directory)
+}
+
 /// List `INPUT_ROOT/arch` through descriptor-relative opens that never follow
 /// a link: archetype documents, PNG images and the directories that hold a
-/// `LICENSE` file, as sorted paths relative to the root.
-fn walk_arch(input: &Path) -> Result<(Vec<String>, Vec<String>, BTreeSet<String>)> {
+/// `LICENSE` file, as sorted paths relative to the root. A link anywhere
+/// under `arch` refuses. Queued directories are paths, opened when listed,
+/// so the walk holds a bounded number of descriptors.
+fn walk_arch(root: &rustix::fd::OwnedFd) -> Result<(Vec<String>, Vec<String>, BTreeSet<String>)> {
     use rustix::fs::{Dir, FileType};
     let (mut arcs, mut pngs, mut licenses) = (Vec::new(), Vec::new(), BTreeSet::new());
-    let root = open_directory(
-        rustix::fs::CWD,
-        input.to_str().ok_or("input root is not UTF-8")?,
-    )?;
-    let mut pending = vec![(open_directory(&root, "arch")?, "arch".to_owned(), 0usize)];
+    let mut pending = vec![("arch".to_owned(), 0usize)];
     let mut seen = 0usize;
-    while let Some((directory, path, depth)) = pending.pop() {
+    while let Some((path, depth)) = pending.pop() {
+        let directory = open_below(root, &path)?;
         let mut entries = Dir::read_from(&directory)?;
         while let Some(entry) = entries.read() {
             let entry = entry?;
@@ -477,7 +505,7 @@ fn walk_arch(input: &Path) -> Result<(Vec<String>, Vec<String>, BTreeSet<String>
                     if depth + 1 > ART_MAXIMUM_DEPTH {
                         return Err("content arch tree too deep".into());
                     }
-                    pending.push((open_directory(&directory, &name)?, child, depth + 1));
+                    pending.push((child, depth + 1));
                 }
                 FileType::RegularFile if name == "LICENSE" => {
                     licenses.insert(path.clone());
@@ -497,21 +525,20 @@ fn walk_arch(input: &Path) -> Result<(Vec<String>, Vec<String>, BTreeSet<String>
 /// Read one file below `root` through descriptor-relative opens that never
 /// follow a link. The file must be regular with one link and must not change
 /// while it is read. `None` when it holds more than `maximum` bytes.
-fn read_no_follow(root: &Path, relative: &str, maximum: usize) -> Result<Option<Vec<u8>>> {
+fn read_no_follow(
+    root: &rustix::fd::OwnedFd,
+    relative: &str,
+    maximum: usize,
+) -> Result<Option<Vec<u8>>> {
     use std::io::Read as _;
     use std::os::unix::fs::MetadataExt as _;
     adapter::safe_path(relative)?;
-    let mut directory = open_directory(
-        rustix::fs::CWD,
-        root.to_str().ok_or("input root is not UTF-8")?,
-    )?;
-    let parts: Vec<&str> = relative.split('/').collect();
-    let (last, parents) = parts.split_last().ok_or("empty content path")?;
-    for part in parents {
-        directory = open_directory(&directory, part)?;
-    }
+    let (parent, last) = relative
+        .rsplit_once('/')
+        .ok_or("content file outside arch")?;
+    let directory = open_below(root, parent)?;
     let mut file = std::fs::File::from(
-        rustix::fs::openat(&directory, *last, NO_FOLLOW, rustix::fs::Mode::empty())
+        rustix::fs::openat(&directory, last, NO_FOLLOW, rustix::fs::Mode::empty())
             .map_err(|e| format!("content file {relative}: {e}"))?,
     );
     let before = file.metadata()?;
