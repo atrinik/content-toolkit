@@ -118,8 +118,10 @@ as standing art: ground art cannot be raised, and standing art puts the same
 image at the same place, lifted by `z`. A multipart head's prototype
 carries its `footprint` and is drawn as standing art across it (isometric
 ground covers one tile); the editor still moves and edits it by its head
-tile. A multipart object without a footprint (a lone tail part, or a shape
-the rule above excludes) is drawn at its head tile only, one tile wide. Both
+tile. A multipart object without a larger footprint (a lone tail part,
+parts all at the head, a shape the rule above excludes, or parts that cannot
+be read) is drawn at its head tile only, one tile wide; it never refuses the
+import. Both
 are reported. The catalog's prototype `footprint` member needs Tilewright
 editor 1.125.0 or later; an older editor refuses the catalog.
 

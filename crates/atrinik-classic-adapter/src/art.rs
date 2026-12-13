@@ -235,26 +235,33 @@ pub const MAXIMUM_FOOTPRINT: u16 = 64;
 
 /// The footprint of the multipart object whose head starts at record
 /// `start`: every part joined to it by `More`, with its `x`/`y` offset (0
-/// when absent). `None` when the head is not at (0, 0), a part lies before
-/// it, or a side exceeds [`MAXIMUM_FOOTPRINT`]: such an object stays one tile.
+/// when absent). `None`, so the object stays one tile wide, when the head is
+/// not at (0, 0), a part lies before it, a side exceeds
+/// [`MAXIMUM_FOOTPRINT`], or the parts cannot be read (a `More` not followed
+/// by an object, or a missing, repeated or non-integer offset).
 fn part_footprint(document: &Document, start: usize) -> Result<Option<[u16; 2]>> {
     let records = document.records();
     let significant =
         |i: &usize| !matches!(records[*i].kind, RecordKind::Blank | RecordKind::Comment);
+    let limit = i64::from(MAXIMUM_FOOTPRINT);
     let mut offsets = Vec::new();
     let mut part = start;
     loop {
-        let (fields, end) = object_fields(document, part, &["x", "y"])?;
-        let axis = |key: &str| -> Result<i64> {
-            match fields.get(key).map(Vec::as_slice) {
-                None => Ok(0),
-                Some([value]) => {
-                    crate::integer(value).map_err(|_| error("part offset is not an integer"))
-                }
-                Some(_) => Err(error("part repeats an offset")),
-            }
+        let Ok((fields, end)) = object_fields(document, part, &["x", "y"]) else {
+            return Ok(None);
         };
-        offsets.push([axis("x")?, axis("y")?]);
+        let axis = |key: &str| match fields.get(key).map(Vec::as_slice) {
+            None => Some(0),
+            Some([value]) => crate::integer(value).ok(),
+            Some(_) => None,
+        };
+        let (Some(x), Some(y)) = (axis("x"), axis("y")) else {
+            return Ok(None);
+        };
+        if !(0..limit).contains(&x) || !(0..limit).contains(&y) {
+            return Ok(None);
+        }
+        offsets.push([x, y]);
         let Some(more) = (end + 1..records.len()).find(significant) else {
             break;
         };
@@ -266,27 +273,23 @@ fn part_footprint(document: &Document, start: usize) -> Result<Option<[u16; 2]>>
         {
             break;
         }
-        let next = (more + 1..records.len())
+        let Some(next) = (more + 1..records.len())
             .find(significant)
             .filter(|i| matches!(records[*i].kind, RecordKind::ObjectStart { .. }))
-            .ok_or_else(|| error("More is not followed by a part"))?;
+        else {
+            return Ok(None);
+        };
         if offsets.len() >= usize::from(MAXIMUM_FOOTPRINT) * usize::from(MAXIMUM_FOOTPRINT) {
             return Ok(None);
         }
         part = next;
     }
-    if offsets[0] != [0, 0] || offsets.iter().any(|[x, y]| *x < 0 || *y < 0) {
+    if offsets[0] != [0, 0] {
         return Ok(None);
     }
-    let side = |axis: usize| {
-        offsets
-            .iter()
-            .map(|o| o[axis])
-            .max()
-            .and_then(|m| u16::try_from(m + 1).ok())
-            .filter(|s| *s <= MAXIMUM_FOOTPRINT)
-    };
-    Ok(side(0).zip(side(1)).map(|(w, h)| [w, h]))
+    // Every offset is in 0..64, so each side is 1..=64 and fits u16.
+    let side = |axis: usize| offsets.iter().map(|o| o[axis]).max().unwrap_or(0) as u16 + 1;
+    Ok(Some([side(0), side(1)]))
 }
 
 fn text(document: &Document, span: Span) -> Result<&str> {
@@ -411,6 +414,10 @@ mod tests {
                     "arch/big/odd.arc",
                     "Object odd\nend\nMore\nObject odd_2\nx -1\nend\n",
                 ),
+                source(
+                    "arch/big/broken.arc",
+                    "Object huge\nend\nMore\nObject huge_2\nx 9223372036854775807\nend\n\nObject wide\nend\nMore\nObject wide_2\nx 64\nend\n\nObject word\nend\nMore\nObject word_2\nx one\nend\n\nObject twice_x\nend\nMore\nObject twice_x_2\nx 1\nx 2\nend\n\nObject stacked\nend\nMore\nObject stacked_2\nend\n\nObject dangling\nend\nMore\n",
+                ),
             ],
             &[
                 "arch/items/chair.111.png".into(),
@@ -459,6 +466,13 @@ mod tests {
         assert!(!c.archetype("single").unwrap().multipart);
         let odd = c.archetype("odd").unwrap();
         assert!(odd.multipart && odd.footprint.is_none());
+        // Unreadable or oversized parts leave the object one tile wide and
+        // never refuse the import; parts all at the head give [1, 1].
+        for name in ["huge", "wide", "word", "twice_x", "dangling"] {
+            let art = c.archetype(name).unwrap();
+            assert!(art.multipart && art.footprint.is_none(), "{name}");
+        }
+        assert_eq!(c.archetype("stacked").unwrap().footprint, Some([1, 1]));
         // An embedded inventory object's fields belong to it, not the parent.
         let chest = c.archetype("chest").unwrap();
         assert_eq!((chest.layer, chest.face.as_deref()), (3, Some("chest.101")));
