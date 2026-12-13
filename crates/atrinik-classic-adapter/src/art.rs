@@ -238,7 +238,7 @@ pub const MAXIMUM_FOOTPRINT: u16 = 64;
 /// when absent). `None`, so the object stays one tile wide, when the head is
 /// not at (0, 0), a part lies before it, a side exceeds
 /// [`MAXIMUM_FOOTPRINT`], or the parts cannot be read (a `More` not followed
-/// by an object, or a missing, repeated or non-integer offset).
+/// by an object, or a repeated or non-integer offset).
 fn part_footprint(document: &Document, start: usize) -> Result<Option<[u16; 2]>> {
     let records = document.records();
     let significant =
