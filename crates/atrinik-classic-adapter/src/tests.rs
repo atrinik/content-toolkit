@@ -302,6 +302,7 @@ fn art_table() -> ArtTable {
         z: 0,
         face: Some(face.into()),
         multipart,
+        footprint: multipart.then_some([2, 2]),
     };
     ArtTable {
         format: ART_FORMAT.into(),
@@ -399,9 +400,19 @@ fn layered_import_projects_classic_layers_faces_and_anchors() {
         })
         .collect();
     assert_eq!(anchors[&format!("arch_{}", hex_text("tile"))], "standing");
+    // The multipart head carries its footprint; single-tile entries none.
+    let big = format!("arch_{}", hex_text("big"));
+    for p in catalog["prototypes"].as_array().unwrap() {
+        let expected = if p["proto"] == json!(big) {
+            json!([2, 2])
+        } else {
+            Value::Null
+        };
+        assert_eq!(p["footprint"], expected);
+    }
     assert!(anchors.values().all(|a| a == "standing"));
     for line in [
-        "multipart objects drawn at their head tile only, one tile wide: 1 archetypes",
+        "multipart objects drawn across their footprint, from their head tile: 1 archetypes",
         "faces without one matching image drawn as schematic glyphs: 1 prototypes",
         "ground-layer prototypes drawn as standing art: 1",
     ] {
@@ -492,6 +503,9 @@ fn art_tables_out_of_range_or_not_matching_the_map_refuse() {
         |t| t.faces.get_mut("tile.101").unwrap().notice = "a\nb".into(),
         |t| t.faces.get_mut("tile.101").unwrap().notice = "n".repeat(1025),
         |t| t.faces.get_mut("tile.101").unwrap().source = "../tile.png".into(),
+        |t| t.archetypes.get_mut("big").unwrap().footprint = Some([0, 1]),
+        |t| t.archetypes.get_mut("big").unwrap().footprint = Some([65, 1]),
+        |t| t.archetypes.get_mut("chair").unwrap().footprint = Some([2, 1]),
         // Three 2048x2047 faces are more than the 32 MiB of converted art.
         |t| {
             for f in t.faces.values_mut() {
@@ -548,4 +562,38 @@ fn schematic_manifests_stay_free_of_layered_members() {
     let manifest = String::from_utf8(b.manifest_bytes().unwrap()).unwrap();
     assert!(!manifest.contains("\"art\"") && !manifest.contains("\"render\""));
     assert!(b.face_files.is_empty());
+}
+
+#[test]
+fn multipart_without_a_footprint_stays_one_tile_and_is_reported() {
+    let source = parse_original(LAYERED).unwrap();
+    let mut table = art_table();
+    table.archetypes.get_mut("big").unwrap().footprint = None;
+    let bundle = import_map(&source, identity(LAYERED), Some(table)).unwrap();
+    let catalog = json_file(&bundle.supplemental_files, "preview.jsonc");
+    assert!(
+        catalog["prototypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p.get("footprint").is_none())
+    );
+    assert!(bundle.manifest.unsupported.iter().any(
+        |u| u == "multipart objects drawn at their head tile only, one tile wide: 1 archetypes"
+    ));
+}
+
+#[test]
+fn ground_multipart_with_a_footprint_is_standing_art() {
+    let text = b"arch map\nwidth 2\nheight 2\nend\narch tile\nend\n";
+    let source = parse_original(text).unwrap();
+    let mut table = art_table();
+    table.archetypes.retain(|name, _| name == "tile");
+    table.faces.retain(|name, _| name == "tile.101");
+    let tile = table.archetypes.get_mut("tile").unwrap();
+    (tile.multipart, tile.footprint) = (true, Some([2, 1]));
+    let bundle = import_map(&source, identity(text), Some(table)).unwrap();
+    let catalog = json_file(&bundle.supplemental_files, "preview.jsonc");
+    assert_eq!(catalog["prototypes"][0]["anchor"], json!("standing"));
+    assert_eq!(catalog["prototypes"][0]["footprint"], json!([2, 1]));
 }

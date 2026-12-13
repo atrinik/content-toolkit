@@ -90,6 +90,9 @@ whose file stem is its name. Then only what the map uses is read:
 
 - For each archetype the map places: its own `layer`, `sub_layer`, `z` and
   `face`, and whether a `More` record joins it to another part (multipart).
+  A multipart head's footprint is the bounding box of its parts' `x`/`y`
+  offsets, when the head is at (0, 0), no part lies before it and each side
+  is at most 64 tiles.
   An unknown, duplicated or inheriting archetype, or a repeated conflicting
   value, refuses the import.
 - For each object: the map's own `layer`, `sub_layer`, `z` and `face`
@@ -112,8 +115,13 @@ not 0, its `sub_layer` and `z`. Each archetype is one prototype, plus one per
 other face its objects name (`arch_<hex>.<n>`). A prototype is drawn as
 ground art when all its objects are on a ground layer with `z` 0, otherwise
 as standing art: ground art cannot be raised, and standing art puts the same
-image at the same place, lifted by `z`. A multipart object is drawn at its
-head tile only, one tile wide, and reported.
+image at the same place, lifted by `z`. A multipart head's prototype
+carries its `footprint` and is drawn as standing art across it (isometric
+ground covers one tile); the editor still moves and edits it by its head
+tile. A multipart object without a footprint (a lone tail part, or a shape
+the rule above excludes) is drawn at its head tile only, one tile wide. Both
+are reported. The catalog's prototype `footprint` member needs Tilewright
+editor 1.125.0 or later; an older editor refuses the catalog.
 
 The catalog is `tilewright.editor-preview/2`, presentation `authored`. Face
 resources have the license `project`; the schematic glyphs stay `MIT`. Each

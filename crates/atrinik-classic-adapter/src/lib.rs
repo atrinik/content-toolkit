@@ -137,6 +137,11 @@ pub struct ArchetypeArt {
     pub z: i64,
     pub face: Option<String>,
     pub multipart: bool,
+    /// The tiles a multipart head covers, `[w, h]` from the head; absent
+    /// for single-tile archetypes, tails and shapes the preview cannot
+    /// draw, which stay one tile wide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint: Option<[u16; 2]>,
 }
 
 /// One face image converted to ATX1.
@@ -516,6 +521,11 @@ fn validate_art(table: &ArtTable, archetypes: &BTreeSet<String>) -> Result<()> {
             || i16::try_from(a.sub_layer).is_err()
             || i32::try_from(a.z).is_err()
             || a.face.as_deref().is_some_and(|f| !bounded_text(f, 128))
+            || a.footprint.is_some_and(|f| {
+                f.iter()
+                    .any(|side| !(1..=art::MAXIMUM_FOOTPRINT).contains(side))
+                    || !a.multipart
+            })
         {
             return Err(error(format!("archetype {name} art record out of range")));
         }
@@ -662,7 +672,8 @@ pub fn import_map(
             face_resources.insert(face.clone(), resource);
         }
     }
-    let (mut glyphs, mut standing_floors, mut multipart) = (0usize, 0usize, BTreeSet::new());
+    let (mut glyphs, mut standing_floors) = (0usize, 0usize);
+    let (mut multipart, mut footprinted) = (BTreeSet::new(), BTreeSet::new());
     for ((arch, face), proto) in &protos {
         let resource = match face.as_ref().and_then(|f| face_resources.get(f)) {
             Some(resource) => resource.clone(),
@@ -679,7 +690,13 @@ pub fn import_map(
         // Ground art lies on the tile and may not be raised; a ground-layer
         // prototype with any raised object is drawn standing instead, which
         // puts the same art at the same place, lifted by z.
-        let mut ground = art.is_some();
+        // A multi-tile footprint is drawn as standing art: isometric ground
+        // covers exactly one tile.
+        let footprint = art
+            .as_ref()
+            .and_then(|t| t.archetypes[arch].footprint)
+            .filter(|f| *f != [1, 1]);
+        let mut ground = art.is_some() && footprint.is_none();
         let mut has_ground = false;
         for render in mappings
             .iter()
@@ -697,11 +714,17 @@ pub fn import_map(
         if has_ground && !ground {
             standing_floors += 1;
         }
-        if art.as_ref().is_some_and(|t| t.archetypes[arch].multipart) {
+        if footprint.is_some() {
+            footprinted.insert(arch.clone());
+        } else if art.as_ref().is_some_and(|t| t.archetypes[arch].multipart) {
             multipart.insert(arch.clone());
         }
         let anchor = if ground { "ground" } else { "standing" };
-        prototypes.push(json!({"proto":proto,"resource":resource,"anchor":anchor}));
+        let mut entry = json!({"proto":proto,"resource":resource,"anchor":anchor});
+        if let Some(footprint) = footprint {
+            entry["footprint"] = json!(footprint);
+        }
+        prototypes.push(entry);
     }
     let editing = json!({"movable_uids":mappings.iter().filter(|m|m.movable).map(|m|m.uid.clone()).collect::<Vec<_>>(),"terrain":[],"fields":[],"area":"plane"});
     let view = json!({"plane":"main","layer":0,"bounds":view_bounds(parsed.dimensions)});
@@ -715,6 +738,12 @@ pub fn import_map(
             unsupported.remove(&format!("preserved field: {field}"));
         }
         unsupported.insert("layered preview: Classic layer, sub_layer, z and face are drawn and read-only; only the first frame and default facing are shown, with no animation, direction, align/zoom offsets, lighting or double drawing".to_owned());
+        if !footprinted.is_empty() {
+            unsupported.insert(format!(
+                "multipart objects drawn across their footprint, from their head tile: {} archetypes",
+                footprinted.len()
+            ));
+        }
         if !multipart.is_empty() {
             unsupported.insert(format!(
                 "multipart objects drawn at their head tile only, one tile wide: {} archetypes",

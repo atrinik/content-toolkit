@@ -143,38 +143,8 @@ impl ContentCatalog {
                 matches!(r.kind, RecordKind::ObjectStart { name: span } if span == definition.location.span)
             })
             .ok_or_else(|| error(format!("archetype {name} start not found")))?;
-        let mut fields: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        let mut embedded = 0usize;
-        let mut end = None;
-        for (i, record) in records.iter().enumerate().skip(start + 1) {
-            match record.kind {
-                RecordKind::Field { key, value } => {
-                    let key = text(document, key)?;
-                    if key == "arch" {
-                        embedded += 1;
-                    } else if embedded == 0 && matches!(key, "layer" | "sub_layer" | "z") {
-                        fields
-                            .entry(match key {
-                                "layer" => "layer",
-                                "sub_layer" => "sub_layer",
-                                _ => "z",
-                            })
-                            .or_default()
-                            .push(text(document, value)?.to_owned());
-                    }
-                }
-                RecordKind::ObjectEnd if embedded > 0 => embedded -= 1,
-                RecordKind::ObjectEnd => {
-                    end = Some(i);
-                    break;
-                }
-                RecordKind::ObjectStart { .. } => {
-                    return Err(error(format!("archetype {name} is not closed")));
-                }
-                _ => {}
-            }
-        }
-        let end = end.ok_or_else(|| error(format!("archetype {name} is not closed")))?;
+        let (fields, end) = object_fields(document, start, &["layer", "sub_layer", "z"])
+            .map_err(|e| error(format!("archetype {name}: {}", e.0)))?;
         let joined = |record: Option<&atrinik_source::Record>| {
             record.is_some_and(|r| {
                 r.kind == RecordKind::Directive
@@ -184,8 +154,16 @@ impl ContentCatalog {
         let significant = |r: &&atrinik_source::Record| {
             !matches!(r.kind, RecordKind::Blank | RecordKind::Comment)
         };
-        let multipart = joined(records[end + 1..].iter().find(significant))
-            || joined(records[..start].iter().rev().find(significant));
+        let tail = joined(records[..start].iter().rev().find(significant));
+        let multipart = tail || joined(records[end + 1..].iter().find(significant));
+        // A head's footprint: the bounding box of its parts' x/y offsets,
+        // when the head is at (0, 0) and every part is at or after it.
+        let footprint = if multipart && !tail {
+            part_footprint(document, start)
+                .map_err(|e| error(format!("archetype {name} parts: {}", e.0)))?
+        } else {
+            None
+        };
         let value = |key: &str| -> Result<i64> {
             match fields.get(key).map(Vec::as_slice) {
                 None => Ok(0),
@@ -202,6 +180,7 @@ impl ContentCatalog {
             z: value("z")?,
             face,
             multipart,
+            footprint,
         })
     }
 
@@ -215,6 +194,99 @@ impl ContentCatalog {
             Resolution::Missing | Resolution::Ambiguous => None,
         }
     }
+}
+
+/// The top-level values of `keys` in the object starting at record `start`
+/// (fields of embedded `arch` objects excluded), and its end record.
+fn object_fields<'a>(
+    document: &'a Document,
+    start: usize,
+    keys: &[&'a str],
+) -> Result<(BTreeMap<&'a str, Vec<String>>, usize)> {
+    let records = document.records();
+    let mut fields: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut embedded = 0usize;
+    for (i, record) in records.iter().enumerate().skip(start + 1) {
+        match record.kind {
+            RecordKind::Field { key, value } => {
+                let key = text(document, key)?;
+                if key == "arch" {
+                    embedded += 1;
+                } else if embedded == 0
+                    && let Some(key) = keys.iter().find(|k| **k == key)
+                {
+                    fields
+                        .entry(key)
+                        .or_default()
+                        .push(text(document, value)?.to_owned());
+                }
+            }
+            RecordKind::ObjectEnd if embedded > 0 => embedded -= 1,
+            RecordKind::ObjectEnd => return Ok((fields, i)),
+            RecordKind::ObjectStart { .. } => return Err(error("object is not closed")),
+            _ => {}
+        }
+    }
+    Err(error("object is not closed"))
+}
+
+/// The largest footprint side the preview accepts.
+pub const MAXIMUM_FOOTPRINT: u16 = 64;
+
+/// The footprint of the multipart object whose head starts at record
+/// `start`: every part joined to it by `More`, with its `x`/`y` offset (0
+/// when absent). `None` when the head is not at (0, 0), a part lies before
+/// it, or a side exceeds [`MAXIMUM_FOOTPRINT`]: such an object stays one tile.
+fn part_footprint(document: &Document, start: usize) -> Result<Option<[u16; 2]>> {
+    let records = document.records();
+    let significant =
+        |i: &usize| !matches!(records[*i].kind, RecordKind::Blank | RecordKind::Comment);
+    let mut offsets = Vec::new();
+    let mut part = start;
+    loop {
+        let (fields, end) = object_fields(document, part, &["x", "y"])?;
+        let axis = |key: &str| -> Result<i64> {
+            match fields.get(key).map(Vec::as_slice) {
+                None => Ok(0),
+                Some([value]) => {
+                    crate::integer(value).map_err(|_| error("part offset is not an integer"))
+                }
+                Some(_) => Err(error("part repeats an offset")),
+            }
+        };
+        offsets.push([axis("x")?, axis("y")?]);
+        let Some(more) = (end + 1..records.len()).find(significant) else {
+            break;
+        };
+        if records[more].kind != RecordKind::Directive
+            || document
+                .bytes(records[more].content)
+                .map_err(|e| error(e.to_string()))?
+                != b"More"
+        {
+            break;
+        }
+        let next = (more + 1..records.len())
+            .find(significant)
+            .filter(|i| matches!(records[*i].kind, RecordKind::ObjectStart { .. }))
+            .ok_or_else(|| error("More is not followed by a part"))?;
+        if offsets.len() >= usize::from(MAXIMUM_FOOTPRINT) * usize::from(MAXIMUM_FOOTPRINT) {
+            return Ok(None);
+        }
+        part = next;
+    }
+    if offsets[0] != [0, 0] || offsets.iter().any(|[x, y]| *x < 0 || *y < 0) {
+        return Ok(None);
+    }
+    let side = |axis: usize| {
+        offsets
+            .iter()
+            .map(|o| o[axis])
+            .max()
+            .and_then(|m| u16::try_from(m + 1).ok())
+            .filter(|s| *s <= MAXIMUM_FOOTPRINT)
+    };
+    Ok(side(0).zip(side(1)).map(|(w, h)| [w, h]))
 }
 
 fn text(document: &Document, span: Span) -> Result<&str> {
@@ -331,6 +403,14 @@ mod tests {
                     "Object twice\nlayer 3\nlayer 4\nend\nObject dup\nend\n",
                 ),
                 source("arch/other/dup.arc", "Object dup\nend\n"),
+                source(
+                    "arch/big/square.arc",
+                    "Object square\nface big.111\nend\nMore\n# part\nObject square_2\nx 1\nend\nMore\nObject square_3\ny 1\nend\nMore\nObject square_4\nx 1\ny 1\narch inside\nx 9\nend\nend\n\nObject single\nend\n",
+                ),
+                source(
+                    "arch/big/odd.arc",
+                    "Object odd\nend\nMore\nObject odd_2\nx -1\nend\n",
+                ),
             ],
             &[
                 "arch/items/chair.111.png".into(),
@@ -353,6 +433,7 @@ mod tests {
                 z: -3,
                 face: Some("chair.111".into()),
                 multipart: false,
+                footprint: None,
             }
         );
         assert_eq!(
@@ -363,10 +444,21 @@ mod tests {
                 z: 0,
                 face: None,
                 multipart: false,
+                footprint: None,
             }
         );
         assert!(c.archetype("big").unwrap().multipart);
         assert!(c.archetype("big_2").unwrap().multipart);
+        // A head covers its parts' bounding box; a tail, a lone object and a
+        // part before the head stay one tile.
+        assert_eq!(c.archetype("big").unwrap().footprint, Some([2, 1]));
+        assert_eq!(c.archetype("square").unwrap().footprint, Some([2, 2]));
+        assert_eq!(c.archetype("big_2").unwrap().footprint, None);
+        assert_eq!(c.archetype("square_4").unwrap().footprint, None);
+        assert_eq!(c.archetype("single").unwrap().footprint, None);
+        assert!(!c.archetype("single").unwrap().multipart);
+        let odd = c.archetype("odd").unwrap();
+        assert!(odd.multipart && odd.footprint.is_none());
         // An embedded inventory object's fields belong to it, not the parent.
         let chest = c.archetype("chest").unwrap();
         assert_eq!((chest.layer, chest.face.as_deref()), (3, Some("chest.101")));
