@@ -67,10 +67,10 @@
   tests/docs/properties, CLI round trips, dependency/provenance gates, release
   dry-run, and pinned toolchain policy. Use explicit fixture paths for focused
   tests and keep them independent of sibling repositories.
-- Wrapper replacement build/runtime adapters are not available yet. Use
-  repository validation and explicit conformance/corpus commands; do not route
-  toolkit builds or runtime through Classic code. Update the wrapper
-  supply-chain inventory whenever dependency inputs or validation paths change.
+- Build and test directly with repository validation and explicit
+  conformance/corpus commands (the `atrinik/atrinik` workspace wrapper is
+  retired); do not route toolkit builds or runtime through Classic code. Keep
+  dependency inputs in `Cargo.lock` and the repository's dependency gates.
 - Commits/PR titles use Conventional Commits. Semantic-release owns GitHub
   source, CLI, schema, fixture and artifact versions. Public library Cargo
   versions advance together through reviewed manifest changes independently of
