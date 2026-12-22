@@ -32,6 +32,9 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
 MAX_BYTES = 32 * 1024 * 1024
 MAX_JSON = 2 * 1024 * 1024
+# One release's metadata has stayed under 40 KB, so a full page stays well below MAX_JSON.
+RELEASES_PER_PAGE = 10
+MAX_RELEASE_PAGES = 100
 MAX_FILES = 4096
 MANIFEST = 'crate-release.json'
 REGISTRY = 'https://crates.io'
@@ -715,8 +718,8 @@ def upload(config, release_id, revision, manifest_sha256):
 
 def catalog(config):
     found = {}
-    for page in range(1, 11):
-        releases = api(config, f'releases?per_page=100&page={page}')
+    for page in range(1, MAX_RELEASE_PAGES + 1):
+        releases = api(config, f'releases?per_page={RELEASES_PER_PAGE}&page={page}')
         require(isinstance(releases, list), 'release inventory response')
         for release in releases:
             if release['draft'] or release['prerelease']:
@@ -732,7 +735,7 @@ def catalog(config):
                 key = (row['name'], row['version'])
                 require(key not in found, 'duplicate crate source lineage')
                 found[key] = (release, manifest, row, digest(raw))
-        if len(releases) < 100:
+        if len(releases) < RELEASES_PER_PAGE:
             return found
     raise ValueError('release inventory exceeds pagination bound')
 
