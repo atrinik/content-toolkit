@@ -217,7 +217,7 @@ class ReconcileTests(unittest.TestCase):
 
 class CatalogTests(unittest.TestCase):
     def paged_catalog(self, count):
-        """Read `count` crate releases of 64 KiB each through the get() byte bound."""
+        """Read `count` crate releases of 64 KiB each; the fake get() applies the same byte bound."""
         releases = [{'id': n, 'tag_name': f'v1.0.{n}', 'draft': False, 'prerelease': False, 'immutable': True,
                      'assets': [{'name': R.MANIFEST}], 'body': 'x' * 64 * 1024} for n in range(count)]
 
@@ -248,7 +248,7 @@ class CatalogTests(unittest.TestCase):
              self.assertRaisesRegex(ValueError, 'pagination bound'):
             R.catalog(CONFIG)
         self.assertEqual(api.call_count, R.MAX_RELEASE_PAGES)
-        # The limit must keep covering at least 1,000 releases.
+        # A full last page fails too, so 1,000 slots cover 999 releases, as before.
         self.assertGreaterEqual(R.MAX_RELEASE_PAGES * R.RELEASES_PER_PAGE, 1000)
 
 
